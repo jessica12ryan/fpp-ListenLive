@@ -1306,11 +1306,19 @@ var llPlayer = {
         llPlayer.setUserPaused(false);
         llPlayer.autoPlayBlocked = false;
         llPlayer.nativeSuspended = false;
+        // This runs from a user click, so record the fresh activation state.
+        llPlayer.autoplayPolicy = llPlayer.describeAutoplayPolicy();
         $('#ll_status_text').html('<span class="text-success">Connecting...</span>');
+        // If exact Web Audio is enabled, start it immediately from this
+        // gesture instead of waiting for the native stream's 'playing' event.
+        // That way playback still works if live capture is temporarily down.
+        if (llExactAudio.useAudio) {
+            try { llExactAudio.start(); } catch(e) { console.warn('exact start failed', e); }
+        }
         // Web Audio takes over when it actually schedules a chunk; until then
-        // the native stream stays audible. The 'playing' event kicks off
-        // llExactAudio.start(). Resume native when paused, or no 'playing'
-        // event fires and Web Audio never starts (Pause → Play).
+        // the native stream stays audible. Start/reuse Web Audio from this
+        // play path too (Pause → Play, or live stream temporarily down).
+        // Resume native when paused so the muted fallback stays warm.
         if (llExactAudio.useAudio) {
             llPlayer.syncNativeMute();
             if (!a.src || a.src === window.location.href) {
@@ -1356,15 +1364,7 @@ var llPlayer = {
         }
         // Record why a browser might refuse: an FPP iframe without
         // allow="autoplay" or a page with no prior user activation.
-        var activated = navigator.userActivation ? navigator.userActivation.hasBeenActive : null;
-        var allowed = null;
-        try {
-            if (document.permissionsPolicy && document.permissionsPolicy.allowsFeature) {
-                allowed = document.permissionsPolicy.allowsFeature('autoplay');
-            }
-        } catch(e) {}
-        llPlayer.autoplayPolicy = 'activation=' + (activated === null ? '?' : activated) +
-            ' autoplay=' + (allowed === null ? '?' : allowed);
+        llPlayer.autoplayPolicy = llPlayer.describeAutoplayPolicy();
         if (llExactAudio.ctx && llExactAudio.ctx.state === 'suspended') {
             try { var r = llExactAudio.ctx.resume(); if (r && r.catch) r.catch(function(){}); } catch(e) {}
         }
@@ -1399,14 +1399,33 @@ var llPlayer = {
         document.addEventListener('keydown', retry);
     },
 
+    describeAutoplayPolicy: function() {
+        var activated = navigator.userActivation ? navigator.userActivation.hasBeenActive : null;
+        var allowed = null;
+        try {
+            if (document.permissionsPolicy && document.permissionsPolicy.allowsFeature) {
+                allowed = document.permissionsPolicy.allowsFeature('autoplay');
+            }
+        } catch(e) {}
+        return 'activation=' + (activated === null ? '?' : activated) +
+            ' autoplay=' + (allowed === null ? '?' : allowed);
+    },
+
     handlePlayError: function(e) {
         llPlayer.initialConnect = false;
         llPlayer.isPlaying = false;
         llPlayer.autoPlayBlocked = true;
-        var blocked = !!(e && (e.name === 'NotAllowedError' || e.name === 'SecurityError'));
-        var msg = blocked
-            ? 'Audio is blocked until you tap Play (browser autoplay policy).'
-            : 'Playback blocked: ' + (e && e.message ? e.message : 'unknown error') + ' — click Play again.';
+        var name = e && e.name ? e.name : '';
+        var blocked = !!(name === 'NotAllowedError' || name === 'SecurityError');
+        var msg;
+        if (blocked) {
+            msg = 'Audio is blocked until you tap Play (browser autoplay policy).';
+        } else if (name === 'NotSupportedError') {
+            msg = 'Live stream unavailable (' + (e && e.message ? e.message : 'unsupported source') +
+                ') — check Diagnostics/Logs, enable Exact sync if available, then click Play again.';
+        } else {
+            msg = 'Playback failed: ' + (e && e.message ? e.message : 'unknown error') + ' — click Play again.';
+        }
         if (llPlayer.autoplayPolicy) msg += ' [' + llPlayer.autoplayPolicy + ']';
         console.warn('ListenLive: autoplay blocked', e && e.name ? e.name : 'unknown', llPlayer.autoplayPolicy);
         $('#ll_status_text').html('<span class="text-danger">' + escHtml(msg) + '</span>');

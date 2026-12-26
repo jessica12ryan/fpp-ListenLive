@@ -293,6 +293,17 @@ namespace {
     rt_check(is_string($cacheDir) && is_dir($cacheDir) && is_writable($cacheDir),
              'cache directory is writable even when plugindata is root-owned');
 
+    rt_case('capture probe helpers');
+    rt_check(function_exists('LLRuntimeTest\\fppListenLiveHasMp3Data'),
+             'fppListenLiveHasMp3Data() helper exists');
+    $mp3Frame = str_repeat("\xFF\xFB\x90\x00", 160);
+    rt_check(\LLRuntimeTest\fppListenLiveHasMp3Data($mp3Frame),
+             'probe recognizes raw MP3 frame sync data');
+    rt_check(!\LLRuntimeTest\fppListenLiveHasMp3Data('{"success":false,"error":"Stream unavailable"}'),
+             'probe rejects JSON error bodies');
+    rt_check(!\LLRuntimeTest\fppListenLiveHasMp3Data(str_repeat("\xFF\xFB", 100)),
+             'probe requires at least 512 bytes before declaring success');
+
     rt_case('global stream session cap');
     $registry = \LLRuntimeTest\fppListenLiveStreamSessionRegistryFile();
     $lock = $cacheDir . '/ll_stream_sessions.lock';

@@ -194,15 +194,22 @@ if not re.search(r"function fppListenLiveStreamSessionLimit\(\)\s*\{\s*return 4;
 for token in ("ll_stream_sessions.json", "fppListenLiveStreamSessionAcquire", "fppListenLiveStreamSessionRelease", "register_shutdown_function"):
     if token not in api:
         fail("api.php missing stream session cap component: %s" % token)
-if "nice -n 19" not in api or "proc_terminate" not in api:
+if "-n 19" not in api or "proc_terminate" not in api:
     fail("live stream capture must run low-priority and terminate probes/processes")
 if "capture-probe" in api or "parecord" in api:
     fail("api.php still references removed capture-probe file or parecord capture")
+build_start = api.find("function fppListenLiveBuildFfmpegCommand(")
+build_end = api.find("\nfunction fppListenLiveHasMp3Data", build_start)
+build_body = api[build_start:build_end] if build_start >= 0 and build_end > build_start else ""
+if "setsid" not in build_body or "nice" not in build_body or "-n 19" not in build_body:
+    fail("fppListenLiveBuildFfmpegCommand() must run capture low-priority in its own process group")
+if "function fppListenLiveHasMp3Data" not in api:
+    fail("api.php missing fppListenLiveHasMp3Data() probe helper")
 test_start = api.find("function fppListenLiveTestEndpoint()")
 test_end = api.find("\nfunction fppListenLiveIconEndpoint", test_start)
 test_body = api[test_start:test_end] if test_start >= 0 and test_end > test_start else ""
-if "setsid nice -n 19" not in test_body or "posix_kill(-$pid, 9)" not in test_body:
-    fail("fppListenLiveTestEndpoint() must run a low-priority process group and kill the whole group")
+if "posix_kill(-$pid, 9)" not in test_body or "fppListenLiveHasMp3Data" not in test_body:
+    fail("fppListenLiveTestEndpoint() must use the shared probe helper and kill the whole group")
 if "3.0" not in test_body or "Audio capture probe (3s)" not in test_body:
     fail("fppListenLiveTestEndpoint() must enforce the ~3 second in-memory probe deadline")
 if "REMOTE_ADDR" in api:

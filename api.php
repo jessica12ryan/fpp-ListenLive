@@ -225,7 +225,7 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
     // every poll starves the PCM chunk ffmpeg processes on a Pi. A short TTL
     // keeps the UI honest without the constant shell-out storm.
     $cacheFile = fppListenLiveGetCacheDir() . '/ll_detection.json';
-    $cacheVersion = 3;
+    $cacheVersion = 4;
     if (!$forceRefresh && is_readable($cacheFile)) {
         $age = time() - (int)@filemtime($cacheFile);
         if ($age >= 0 && $age < 60) {
@@ -243,6 +243,7 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
         'ffmpeg_pipewire' => false,
         'pulse' => false,
         'pulse_sources' => [],
+        'active_monitors' => [],
         'pipewire' => false,
         'pipewire_sources' => [],
         'alsa' => false,
@@ -346,6 +347,21 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
                 }
             }
         }
+        // Prefer monitors of sinks that are currently RUNNING, then the
+        // default sink's monitor. This keeps the bounded probe from spending
+        // its budget on dead sinks before reaching the live output.
+        $sinks = trim(@shell_exec('pactl list short sinks 2>/dev/null') ?? '');
+        if ($sinks !== '') {
+            foreach (explode("\n", $sinks) as $line) {
+                $parts = preg_split('/\s+/', trim($line));
+                if (count($parts) < 2 || empty($parts[1])) continue;
+                $state = strtoupper((string)end($parts));
+                if ($state === 'RUNNING') $result['active_monitors'][] = $parts[1] . '.monitor';
+            }
+        }
+        $defaultSink = trim(@shell_exec('pactl get-default-sink 2>/dev/null') ?? '');
+        if ($defaultSink !== '') $result['active_monitors'][] = $defaultSink . '.monitor';
+        $result['active_monitors'] = array_values(array_unique($result['active_monitors']));
     } else {
         // Check if pulse is running via pactl info
         $info = @shell_exec('pactl info 2>&1');
@@ -778,8 +794,10 @@ function fppListenLiveBuildFfmpegCommand($settings, $detection) {
         // grab a microphone or line-in by accident.
         if (!empty($detection['pipewire'])) {
             $monitors = array_values(array_filter($detection['pipewire_sources'], $isMonitor));
-            usort($monitors, function($a,$b) use ($isMonitor) {
-                $score = function($s) use ($isMonitor) {
+            $activeMonitors = $detection['active_monitors'] ?? [];
+            usort($monitors, function($a,$b) use ($activeMonitors) {
+                $score = function($s) use ($activeMonitors) {
+                    if (in_array($s, $activeMonitors, true)) return -2;
                     if (strpos($s, 'fpp_group_default.monitor') !== false) return 0;
                     if (strpos($s, 'fpp_alsa_audio.monitor') !== false) return 1;
                     if (strpos($s, 'fpp_fx') !== false) return 2;
@@ -842,17 +860,33 @@ function fppListenLiveBuildFfmpegCommand($settings, $detection) {
     $enc = ' -ac ' . $channels . ' -ar ' . $sr . ' -codec:a libmp3lame -b:a ' . escapeshellarg($bitrate) . ' -write_xing 0 -id3v2_version 0 -f mp3 -flush_packets 1 -';
 
     $cmds = [];
+    $seenCmds = [];
     $nice = trim((string)@shell_exec('which nice 2>/dev/null'));
     $setsid = trim((string)@shell_exec('which setsid 2>/dev/null'));
     foreach ($attempts as $a) {
         $cmd = $a[0] . $enc;
+        // The same monitor can be discovered via both PipeWire and Pulse.
+        // Probing it twice only wastes the bounded probe budget.
+        if (isset($seenCmds[$cmd])) continue;
+        $seenCmds[$cmd] = true;
         // Low priority so live monitoring cannot starve FPP show playback.
+        // setsid makes the capture its own process group so cleanup can kill
+        // the whole group (ffmpeg and any pipeline children).
         $prefix = '';
         if ($setsid !== '') $prefix .= escapeshellarg($setsid) . ' ';
         if ($nice !== '') $prefix .= escapeshellarg($nice) . ' -n 19 ';
         $cmds[] = [$prefix . '/bin/sh -c ' . escapeshellarg($cmd), $a[1]];
     }
     return $cmds;
+}
+
+// Validate that the first buffered bytes look like MPEG audio (raw MP3 frame
+// sync or ID3 tag). Used by probes so a working source is recognized as soon
+// as it yields audio instead of waiting for a full multi-kilobyte block.
+function fppListenLiveHasMp3Data($buffer) {
+    if (!is_string($buffer) || strlen($buffer) < 512) return false;
+    if (substr($buffer, 0, 3) === 'ID3') return true;
+    return ord($buffer[0]) === 0xFF && (ord($buffer[1]) & 0xE0) === 0xE0;
 }
 
 // ---------------- Playback session cap (4 global streams) ----------------
@@ -1122,9 +1156,11 @@ function fppListenLiveStreamEndpoint() {
     });
     // Probe live capture candidates WITHOUT sending headers yet — find first that yields data.
     // Bounded overall deadline prevents one bad source from tying up a PHP-FPM worker.
+    // The overall budget is deliberately several seconds so a few dead monitor
+    // candidates cannot starve a later working monitor on the same machine.
     $cmds = fppListenLiveBuildFfmpegCommand($settings, $detection);
     $probeResult = null;
-    $probeDeadline = microtime(true) + 6.0;
+    $probeDeadline = microtime(true) + 8.0;
     foreach ($cmds as $pair) {
         if (microtime(true) >= $probeDeadline) break;
         [$cmd, $label] = $pair;
@@ -1143,7 +1179,7 @@ function fppListenLiveStreamEndpoint() {
         stream_set_blocking($pipes[2], false);
         $st = @proc_get_status($proc);
         $pid = (int)($st['pid'] ?? 0);
-        $candidateDeadline = min($probeDeadline, microtime(true) + 2.2);
+        $candidateDeadline = min($probeDeadline, microtime(true) + 2.0);
         $gotData = false;
         $buffer = '';
         $stderr = '';
@@ -1151,7 +1187,7 @@ function fppListenLiveStreamEndpoint() {
             $chunk = fread($pipes[1], 8192);
             if ($chunk !== false && $chunk !== '') {
                 $buffer .= $chunk;
-                if (strlen($buffer) >= 8192) {
+                if (fppListenLiveHasMp3Data($buffer)) {
                     $gotData = true;
                     break;
                 }
@@ -1491,9 +1527,10 @@ function fppListenLiveTestEndpoint() {
         foreach ($cmds as $pair) {
             if (microtime(true) >= $deadline) break;
             [$cmd] = $pair;
-            $wrapped = 'setsid nice -n 19 /bin/sh -c ' . escapeshellarg($cmd);
+            // fppListenLiveBuildFfmpegCommand() already adds setsid/nice and
+            // shell-escapes the capture command.
             $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-            $proc = @proc_open($wrapped, $descriptors, $pipes);
+            $proc = @proc_open($cmd, $descriptors, $pipes);
             if (!is_resource($proc)) continue;
             fclose($pipes[0]);
             stream_set_blocking($pipes[1], false);
@@ -1519,11 +1556,7 @@ function fppListenLiveTestEndpoint() {
                     $chunk = @fread($r, 8192);
                     if ($r !== $pipes[1] || $chunk === false || $chunk === '') continue;
                     $buffer .= $chunk;
-                    if (strlen($buffer) > 512) {
-                        $first = ord($buffer[0]);
-                        $hasFrameSync = ($first === 0xFF && (ord($buffer[1]) & 0xE0) === 0xE0);
-                        if ($hasFrameSync || substr($buffer, 0, 3) === 'ID3') { $probeOk = true; break 2; }
-                    }
+                    if (fppListenLiveHasMp3Data($buffer)) { $probeOk = true; break 2; }
                 }
             }
             // Tear down the whole process group so no ffmpeg shell survivors
