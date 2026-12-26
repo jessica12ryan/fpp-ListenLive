@@ -47,7 +47,7 @@ $showDevTab = $uiLevel >= 3;
             <ol>
                 <li>Install the plugin via <b>Content Setup → Plugin Manager</b> (or from the JSON URL).</li>
                 <li>Enable <b>MultiSync</b> under FPP Settings → MultiSync if you want exact sync across players/remotes.</li>
-                <li>Open <b>Content Setup → Listen Live</b> — you'll land on the Listen tab with a player.</li>
+                <li>Open <b>Status/Control → Listen Live</b> for the player (or <b>Content Setup → Listen Live</b> for Config).</li>
                 <li>Start a playlist / schedule so audio is playing.</li>
                 <li>Playback starts automatically when FPP is playing (tap <b>Tap to start audio</b> if the browser blocks autoplay). Exact frame sync is on by default on your first visit; the status beside the player shows sync state and drift.</li>
                 <li>Adjust <b>Volume</b> with the slider. It is remembered per browser in <code>localStorage</code>; <b>mute is never remembered</b> — every page load starts unmuted.</li>

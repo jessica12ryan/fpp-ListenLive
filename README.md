@@ -4,7 +4,7 @@
 
 ## What It Does
 
-Listen Live lets you monitor the audio FPP is sending to your audience from **Content Setup → Listen Live**, without extra hardware or an external server.
+Listen Live lets you monitor your show from the FPP UI (Status/Control → Listen Live for the player, Content Setup → Listen Live for configuration), without extra hardware or an external server. Exact sync plays the current media file timed to FPP's clock; it does not prove audio is coming out of FPP.
 
 - **Exact frame sync (primary path):** Web Audio is on by default on the first visit. The player reads FPP's native MultiSync clock, estimates its offset with a monotonic round-trip measurement (never by comparing browser and server wall clocks), and anchors a Web Audio timeline so each chunk's content time equals the FPP master position at the moment it is scheduled to sound. It fetches **multi-second raw PCM blocks** from `api/plugin/fpp-ListenLive/media?file=...&seek=...&duration=4&format=pcm` and slices them into 0.5 s `AudioBuffer`s in the browser — one ffmpeg process per block instead of per chunk. No MP3 encoder/decoder priming. About **0.5 s** of audible latency is queued (more when the tab is hidden); chunks may be *scheduled* further ahead to ride out slow fetches, but that prefetch depth never delays what you hear. Drift is measured against the master clock and corrected with small nudges or a hard resync; the live value is shown in `#ll_exact_status`.
 - **MultiSync:** the native plugin hooks both **media** and **sequence** sync packets, so a playlist of `.fseq` sequences is timed from the same master clock as an MP3. Enable **MultiSync** in FPP Settings for exact timing across players and remotes. "Exact" is only claimed when the API reports `source: c++` and `confidence: exact`; otherwise the status is explicitly labeled **NOT frame-exact** even though audio keeps playing.
@@ -47,7 +47,7 @@ Do **not** use `sudo`: FPP runs its plugin installer as root already. If you ins
 
 1. In FPP Settings → MultiSync, **enable MultiSync** if you want exact sync across players/remotes.
 2. Start a playlist or schedule so audio is playing.
-3. Open **Content Setup → Listen Live**. If FPP is already playing, playback starts automatically (click **Tap to start audio** if the browser blocks autoplay). Exact frame sync is on by default on the first visit.
+3. Open **Status/Control → Listen Live** for the player (or **Content Setup → Listen Live** for configuration). If FPP is already playing, playback starts automatically (click **Tap to start audio** if the browser blocks autoplay). Exact frame sync is on by default on the first visit.
 4. The **Exact frame sync** checkbox on the Listen page turns Web Audio scheduling on or off. While it is active, `#ll_exact_status` shows the sync state and drift. If chunk playback fails a few times, the status text shows the best-effort / NOT frame-exact fallback label.
 5. Adjust **Volume** with the slider — it is stored in `localStorage` per browser. **Mute is not stored**; every page load starts unmuted.
 6. The header shows **● LIVE** while audio is streaming, and the **Now Playing** line shows the current media. Status is polled every **1 s**; the exact clock polls `/sync` independently at 4 Hz.

@@ -108,7 +108,7 @@ $showDevTab = $uiLevel >= 3;
                 </div>
 
                 <p class="text-secondary" style="font-size:12px; margin-top:10px;">
-                    Tip: Keep this tab open to monitor your show. Audio is streamed from the FPP's live output — what you hear is what your audience hears.
+                    Tip: Keep this tab open to monitor your show. Exact sync plays the current media file timed to FPP's clock; the live fallback captures FPP's audio output. This does not prove sound is coming out of FPP.
                 </p>
             </div>
         </div>

@@ -2,7 +2,7 @@
 /**
  * Shared UI settings loader for plugin pages.
  *
- * Single source of truth, mirroring llLoadSettings() in api.php:
+ * Single source of truth, mirroring fppListenLiveLoadSettings() in api.php:
  *   1. FPP's plugin config store via ReadSettingFromFile() when available
  *      (common.php is loaded by the FPP page framework — do not overwrite
  *      the global $settings; read via function_exists guard).

@@ -2,7 +2,7 @@
 	"repoName": "fpp-ListenLive",
 	"name": "Listen Live Plugin for FPP",
 	"author": "jessica12ryan",
-	"description": "Listen to your show's live audio in the FPP UI. Frame-exact playback uses FPP's MultiSync clock with raw PCM blocks scheduled by Web Audio; playback auto-starts with FPP, and the best-effort MP3 fallback captures live audio output (monitor/loopback by default). Includes live status and volume control. Captured audio is never stored and stays on your LAN.",
+	"description": "Monitor your show's audio in the FPP UI. Exact sync plays the current media file timed to FPP's MultiSync clock (MultiSync must be enabled); the best-effort MP3 fallback captures live audio output (monitor/loopback by default, or an explicitly selected device, which may be a microphone). This does not prove FPP audio is reaching the output. Captured audio is never stored and stays on your LAN.",
 	"minMemoryMB": 512,
 	"minCpuCores": 2,
 	"homeURL": "https://github.com/jessica12ryan/fpp-ListenLive",
@@ -12,14 +12,7 @@
 	"releaseNotesStyle": "gitHistory",
 	"privacy": {
 		"summary": "Streams FPP's live audio to browsers on your LAN from a monitor/loopback or an explicitly selected device (which may be a microphone). Nothing is stored or sent off-box.",
-		"sends": [
-			{
-				"to": "your internet-radio stream URL configured in BackgroundMusic or AfterHours",
-				"what": "a request to fetch the configured internet-radio stream URL",
-				"why": "proxy or redirect that radio stream when selected for playback",
-				"alwaysOn": false
-			}
-		],
+		"sends": [],
 		"collects": [],
 		"sensors": [
 			{
@@ -54,11 +47,14 @@
 				"BeagleBone 64",
 				"Armbian",
 				"Debian",
-				"Ubuntu"
+				"Ubuntu",
+				"Fedora"
 			],
 			"dependencies": {
 				"plugins": [],
-				"packages": ["ffmpeg"],
+				"packages": [
+					"ffmpeg"
+				],
 				"scripts": []
 			}
 		}

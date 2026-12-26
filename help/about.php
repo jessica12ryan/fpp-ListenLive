@@ -1,5 +1,5 @@
 <h3>Listen Live — About</h3>
-<p>Monitor your show's <b>live audio</b> directly in the FPP web UI, frame-locked to FPP's clock when MultiSync is enabled.</p>
+<p>Monitor your show in the FPP web UI. Exact sync plays the current media file timed to FPP's MultiSync clock (MultiSync must be enabled); the live fallback captures audio output. This does not prove sound is coming out of FPP.</p>
 
 <h4>Features</h4>
 <ul>

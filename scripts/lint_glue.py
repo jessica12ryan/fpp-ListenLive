@@ -42,7 +42,7 @@ if "require_once __DIR__ . '/src/Timing.php'" not in api and "src/Timing.php" no
 else:
     # must appear before first function definition
     req_pos = api.find("Timing.php")
-    first_fn = api.find("function llLog")
+    first_fn = api.find("function fppListenLiveLog")
     if req_pos > first_fn:
         fail("api.php requires Timing.php AFTER first function — early require needed so helper is available to all endpoints")
 
@@ -65,9 +65,9 @@ for old_const in ("LL_PLUGIN_DIR", "LL_PLUGIN_NAME", "LL_SETTINGS_FILE"):
     if re.search(r"\b%s\b" % old_const, api):
         fail("legacy plugin constant '%s' is still present in api.php" % old_const)
 
-# 3. llStatusEndpoint exposes monotonic timing split (deadline-at-read)
+# 3. fppListenLiveStatusEndpoint exposes monotonic timing split (deadline-at-read)
 if "monotonic_ms" not in api or "wall_ms" not in api or "epoch_ms" not in api:
-    fail("api.php llStatusEndpoint does not expose monotonic_ms/wall_ms/epoch_ms — monotonic vs wall split missing")
+    fail("api.php fppListenLiveStatusEndpoint does not expose monotonic_ms/wall_ms/epoch_ms — monotonic vs wall split missing")
 if "timing" not in api or "confidence" not in api:
     fail("api.php does not expose timing.confidence — server-side settle window not exported")
 
@@ -81,7 +81,7 @@ player_pos = listen.find("var llPlayer")
 if clock_pos >= 0 and player_pos >= 0 and clock_pos > player_pos:
     fail("listen.php defines llClock AFTER llPlayer — must be before so playing handler can use llClock.monotonicMs()")
 if re.search(r"streamStartTime\s*=\s*Date\.now\(\)", listen):
-    fail("listen.php still assigns streamStartTime = Date.now() — should be llClock.monotonicMs()")
+    fail("listen.php still assigns streamStartTime = Date.now() — should be fppListenLiveClock.monotonicMs()")
 if "llMSE" in listen or "MSE gapless" in listen:
     fail("listen.php still contains MSE prototype — should be removed, native gapless + Exact is the path")
 
@@ -137,7 +137,7 @@ if not _rn:
     fail("listen.php defines no resumeNative() — fallback cannot revive native audio")
 else:
     rn_body = _rn.group(0)
-    if re.search(r'if\s*\(\s*[^)]*!\s*llPlayer\.nativeSuspended', rn_body):
+    if re.search(r'if\s*\(\s*[^)]*!\s*fppListenLivePlayer\.nativeSuspended', rn_body):
         fail("listen.php resumeNative() must not be gated on nativeSuspended (never set true) — fallback would stay silent")
     if not all(x in rn_body for x in ('buildUrl()', '.load()', '.play()')):
         fail("listen.php resumeNative() must open a fresh cache-busted src, load and play it")
@@ -179,44 +179,56 @@ destructive = {"update", "reinstall", "uninstall", "restart-fppd", "restartfppd"
 for ep in registered:
     if ep.strip().lower() in destructive:
         fail("api.php exposes destructive endpoint '%s' — Plugin Manager owns install/update/restart" % ep)
-if "check-updates" in registered or "check-updates" in api or "llCheckUpdatesEndpoint" in api:
+if "check-updates" in registered or "check-updates" in api or "fppListenLiveCheckUpdatesEndpoint" in api:
     fail("check-updates endpoint or handler remains — updates belong to FPP Plugin Manager")
 
 # 12. Live-capture-only and FPP 10 hardening.
-if "llStreamFileSync" in api or "ll_sync.json" in api:
+if "fppListenLiveStreamFileSync" in api or "ll_sync.json" in api:
     fail("api.php still contains removed file-sync implementation")
 if not re.search(r"validSources\s*=\s*\[\s*'auto'\s*,\s*'pulse'\s*,\s*'alsa'\s*\]", api):
     fail("api.php source allow-list must be exactly auto/pulse/alsa")
 if "$source === 'auto'" not in api or "$isMonitor" not in api or "loopback" not in api:
     fail("api.php Auto capture must restrict candidates to monitor/loopback sources")
-if not re.search(r"function llStreamSessionLimit\(\)\s*\{\s*return 4;", api):
+if not re.search(r"function fppListenLiveStreamSessionLimit\(\)\s*\{\s*return 4;", api):
     fail("api.php global stream session limit must be 4")
-for token in ("ll_stream_sessions.json", "llStreamSessionAcquire", "llStreamSessionRelease", "register_shutdown_function"):
+for token in ("ll_stream_sessions.json", "fppListenLiveStreamSessionAcquire", "fppListenLiveStreamSessionRelease", "register_shutdown_function"):
     if token not in api:
         fail("api.php missing stream session cap component: %s" % token)
+if "nice -n 19" not in api or "proc_terminate" not in api:
+    fail("live stream capture must run low-priority and terminate probes/processes")
 if "capture-probe" in api or "parecord" in api:
     fail("api.php still references removed capture-probe file or parecord capture")
-test_start = api.find("function llTestEndpoint()")
-test_end = api.find("\nfunction llIconEndpoint", test_start)
+test_start = api.find("function fppListenLiveTestEndpoint()")
+test_end = api.find("\nfunction fppListenLiveIconEndpoint", test_start)
 test_body = api[test_start:test_end] if test_start >= 0 and test_end > test_start else ""
 if "setsid nice -n 19" not in test_body or "posix_kill(-$pid, 9)" not in test_body:
-    fail("llTestEndpoint() must run a low-priority process group and kill the whole group")
+    fail("fppListenLiveTestEndpoint() must run a low-priority process group and kill the whole group")
 if "3.0" not in test_body or "Audio capture probe (3s)" not in test_body:
-    fail("llTestEndpoint() must enforce the ~3 second in-memory probe deadline")
+    fail("fppListenLiveTestEndpoint() must enforce the ~3 second in-memory probe deadline")
 if "REMOTE_ADDR" in api:
     fail("api.php logs or reads REMOTE_ADDR — do not record listener IP addresses")
-if "function llGetDetectedMedia" not in api or "function llGetFallbackMedia" in api:
-    fail("api.php must use llGetDetectedMedia() for display-only detected media")
-media_fn = re.search(r"function llGetMediaPath\(.*?\n\}", api, re.S)
+if "function fppListenLiveGetDetectedMedia" not in api or "function fppListenLiveGetFallbackMedia" in api:
+    fail("api.php must use fppListenLiveGetDetectedMedia() for display-only detected media")
+media_fn = re.search(r"function fppListenLiveGetMediaPath\(.*?\n\}", api, re.S)
 if not media_fn:
-    fail("api.php missing llGetMediaPath()")
+    fail("api.php missing fppListenLiveGetMediaPath()")
 else:
     mb = media_fn.group(0)
-    for required in ("llMediaRoot()", "llPathInMediaRoot", "\\0"):
+    for required in ("fppListenLivePathInAllowedMediaRoots", "fppListenLiveIsAllowedMediaFile", "\\0", "/music/", "/videos/"):
         if required not in mb:
-            fail("llGetMediaPath() missing required containment guard: %s" % required)
+            fail("fppListenLiveGetMediaPath() missing required containment guard: %s" % required)
     if "/home/fpp/media" in mb or "shell_exec" in mb or "find " in mb:
-        fail("llGetMediaPath() still uses hardcoded media bases or broad find")
+        fail("fppListenLiveGetMediaPath() still uses hardcoded media bases or broad find")
+if "function fppListenLiveMediaStreamEndpoint" not in api:
+    fail("api.php missing fppListenLiveMediaStreamEndpoint()")
+media_ep = re.search(r"function fppListenLiveMediaStreamEndpoint\(.*?\nfunction fppListenLiveSaveEndpoint", api, re.S)
+if not media_ep:
+    fail("api.php missing fppListenLiveMediaStreamEndpoint() bounds")
+else:
+    me = media_ep.group(0)
+    for required in ("fppListenLiveLoadSettings()", "Listen Live is disabled", "fppListenLivePathInAllowedMediaRoots($path)", "fppListenLiveIsAllowedMediaFile($path)", "'Media not found'"):
+        if required not in me:
+            fail("fppListenLiveMediaStreamEndpoint() missing required guard: %s" % required)
 if "/home/fpp/media/music" in api or "/home/fpp/media/videos" in api:
     fail("api.php still contains hardcoded /home/fpp/media music/videos bases")
 if "ll_sync.json" in listen or "capture-probe" in listen:
@@ -257,13 +269,13 @@ try:
         fail("pluginInfo.json privacy.remoteAccess must remain none")
     sends = privacy.get("sends", [])
     radio_send = any(
-        isinstance(s, dict) and s.get("alwaysOn") is False and
+        isinstance(s, dict) and
         any(k.lower() in (str(s.get("to", "")) + " " + str(s.get("what", ""))).lower()
             for k in ("BackgroundMusic", "AfterHours", "internet-radio"))
         for s in sends
     )
-    if not radio_send:
-        fail("pluginInfo.json must declare the conditional BackgroundMusic/AfterHours internet-radio URL fetch")
+    if radio_send:
+        fail("pluginInfo.json must not declare BackgroundMusic/AfterHours internet-radio fetch/proxy; /stream is live capture only")
     kinds = {s.get("kind") for s in privacy.get("systemChanges", []) if isinstance(s, dict)}
     if not {"core-settings", "download"}.issubset(kinds):
         fail("pluginInfo.json systemChanges must declare core-settings and download (FFmpeg)")
@@ -296,6 +308,12 @@ for doc in DOC_FILES:
     for stale in STALE_DOC_TEXT:
         if stale in text:
             fail("documentation '%s' still contains stale text: %s" % (doc, stale))
+
+# 14b. Uninstall removes disposable caches outside plugindata.
+uninstall = read(ROOT / "scripts/fpp_uninstall.sh")
+for required in ("fpp-ListenLive-cache", "/tmp/fpp-listenlive-*"):
+    if required not in uninstall:
+        fail("fpp_uninstall.sh must remove disposable cache: %s" % required)
 
 # 15. The privacy disclosure and the docs must agree about microphone access:
 #     Auto mode excludes physical inputs, while explicit Pulse/ALSA selection

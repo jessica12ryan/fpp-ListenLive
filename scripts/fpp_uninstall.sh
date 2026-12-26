@@ -41,9 +41,11 @@ fi
 
 # Undo side effects outside the plugin directory only on a real uninstall.
 # During a reinstall (FPP_PLUGIN_REINSTALL=1) the config and plugindata must
-# survive so settings are not lost.
+# survive so settings are not lost. Disposable caches are removed in both cases.
 MEDIA_DIR="${MEDIADIR:-/home/fpp/media}"
 case "$MEDIA_DIR" in ''|'/') MEDIA_DIR='/home/fpp/media' ;; esac
+rm -rf "${MEDIA_DIR}/plugindata/fpp-ListenLive-cache" 2>/dev/null || true
+rm -rf /tmp/fpp-listenlive-* 2>/dev/null || true
 if [ "${FPP_PLUGIN_REINSTALL:-0}" != "1" ]; then
     rm -f "${MEDIA_DIR}/config/plugin.fpp-ListenLive" 2>/dev/null || true
     rm -rf "${MEDIA_DIR}/plugindata/fpp-ListenLive" 2>/dev/null || true

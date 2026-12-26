@@ -93,7 +93,7 @@ namespace {
             : $default;
     }
 
-    // llJson() prefers FPP's native json(); our stub records the payload and
+    // fppListenLiveJson() prefers FPP's native json(); our stub records the payload and
     // returns it instead of echoing + exit, so the test keeps running.
     function json($data) {
         $GLOBALS['ll_json'][] = $data;
@@ -127,7 +127,7 @@ namespace {
     }
     rt_check(!in_array('check-updates', $names, true),
              'removed update-check endpoint is not registered');
-    foreach (['llStreamFileSync', 'llCheckUpdatesEndpoint', 'llGetFallbackMedia'] as $removed) {
+    foreach (['fppListenLiveStreamFileSync', 'fppListenLiveCheckUpdatesEndpoint', 'fppListenLiveGetFallbackMedia'] as $removed) {
         rt_check(!function_exists('LLRuntimeTest\\' . $removed),
                  "removed symbol '$removed' is not defined");
     }
@@ -143,11 +143,11 @@ namespace {
     // ---------------- 2. settings defaults ----------------
     rt_case('settings defaults');
     $GLOBALS['ll_settings'] = []; // pristine store — no settings written yet
-    $defaults = \LLRuntimeTest\llLoadSettings();
-    rt_check(is_array($defaults), 'llLoadSettings() returns an array');
+    $defaults = \LLRuntimeTest\fppListenLiveLoadSettings();
+    rt_check(is_array($defaults), 'fppListenLiveLoadSettings() returns an array');
     rt_check(!array_key_exists('allow_remote', $defaults),
-             'llLoadSettings() defaults contain no allow_remote key');
-    rt_check(!array_key_exists('cors', $defaults), 'llLoadSettings() defaults contain no cors key');
+             'fppListenLiveLoadSettings() defaults contain no allow_remote key');
+    rt_check(!array_key_exists('cors', $defaults), 'fppListenLiveLoadSettings() defaults contain no cors key');
     rt_check(isset($defaults['enabled']) && (int)$defaults['enabled'] === 1,
              'enabled defaults to 1');
     rt_check(isset($defaults['source']) && $defaults['source'] === 'auto',
@@ -155,12 +155,12 @@ namespace {
     rt_check(isset($defaults['volume']) && (int)$defaults['volume'] === 100,
              'volume defaults to 100');
 
-    // ---------------- 3. save enabled=0 -> stream 503 ----------------
+    // ---------------- 3. save enabled=0 -> stream/media 503 ----------------
     rt_case('disabled stream');
     $_POST = ['enabled' => 0];
     $GLOBALS['ll_headers'] = [];
     $GLOBALS['ll_json'] = [];
-    $saved = \LLRuntimeTest\llSaveEndpoint();
+    $saved = \LLRuntimeTest\fppListenLiveSaveEndpoint();
     rt_check(is_array($saved) && !empty($saved['success']), 'save accepted enabled=0');
     rt_check(isset($GLOBALS['ll_writes']['enabled']) && (string)$GLOBALS['ll_writes']['enabled'] === '0',
              'enabled=0 was persisted through WriteSettingToFile');
@@ -169,21 +169,31 @@ namespace {
 
     $GLOBALS['ll_headers'] = [];
     $GLOBALS['ll_json'] = [];
-    $response = \LLRuntimeTest\llStreamEndpoint();
+    $response = \LLRuntimeTest\fppListenLiveStreamEndpoint();
     rt_check(in_array('HTTP/1.1 503 Service Unavailable', $GLOBALS['ll_headers'], true),
-             'llStreamEndpoint() emits a 503 header when disabled');
+             'fppListenLiveStreamEndpoint() emits a 503 header when disabled');
     rt_check(is_array($response) && empty($response['success']),
              'disabled stream returns a JSON error payload');
     rt_check(isset($response['error']) && stripos($response['error'], 'disabled') !== false,
              'error message explains that Listen Live is disabled');
+
+    $GLOBALS['ll_headers'] = [];
+    $GLOBALS['ll_json'] = [];
+    $_GET = ['file' => 'music/test.mp3'];
+    $media = \LLRuntimeTest\fppListenLiveMediaStreamEndpoint();
+    rt_check(in_array('HTTP/1.1 503 Service Unavailable', $GLOBALS['ll_headers'], true),
+             'fppListenLiveMediaStreamEndpoint() emits a 503 header when disabled');
+    rt_check(is_array($media) && empty($media['success']),
+             'disabled media endpoint returns a JSON error payload');
+    $_GET = [];
     $_POST = [];
 
     // ---------------- 4. sync/clock never 503 and fill duration ----------------
     rt_case('sync/clock shape');
     $GLOBALS['ll_headers'] = [];
     $GLOBALS['ll_json'] = [];
-    $sync = \LLRuntimeTest\llSyncEndpoint();
-    rt_check(is_array($sync), 'llSyncEndpoint() returns an array');
+    $sync = \LLRuntimeTest\fppListenLiveSyncEndpoint();
+    rt_check(is_array($sync), 'fppListenLiveSyncEndpoint() returns an array');
     $allowedSources = ['c++', 'fallback'];
     rt_check(isset($sync['source']) && in_array($sync['source'], $allowedSources, true),
              'sync source is c++ or fallback (no file source)');
@@ -196,8 +206,8 @@ namespace {
 
     $GLOBALS['ll_headers'] = [];
     $GLOBALS['ll_json'] = [];
-    $clock = \LLRuntimeTest\llClockEndpoint();
-    rt_check(is_array($clock), 'llClockEndpoint() returns an array');
+    $clock = \LLRuntimeTest\fppListenLiveClockEndpoint();
+    rt_check(is_array($clock), 'fppListenLiveClockEndpoint() returns an array');
     foreach (['monotonic_ms', 'wall_ms', 'epoch_ms'] as $field) {
         rt_check(isset($clock[$field]) && is_int($clock[$field]), "clock.$field is an int");
     }
@@ -206,7 +216,7 @@ namespace {
 
     // ---------------- 5. FPP transport mapping (auto-play / switching / end) ----------------
     rt_case('sync transport');
-    $t = \LLRuntimeTest\llSyncTransport([
+    $t = \LLRuntimeTest\fppListenLiveSyncTransport([
         'status_name' => 'playing',
         'current_song' => 'song.mp3',
         'current_sequence' => 'show.fseq',
@@ -224,22 +234,22 @@ namespace {
     rt_check(abs((float)$t['elapsed'] - 12.345) < 0.001, 'elapsed uses milliseconds_elapsed');
     rt_check(abs((float)$t['duration'] - 57.345) < 0.001, 'duration derived from elapsed + remaining');
 
-    $idle = \LLRuntimeTest\llSyncTransport(['status_name' => 'idle', 'current_song' => 'false', 'current_sequence' => 'false'], []);
+    $idle = \LLRuntimeTest\fppListenLiveSyncTransport(['status_name' => 'idle', 'current_song' => 'false', 'current_sequence' => 'false'], []);
     rt_check($idle['available'] === true && $idle['playing'] === false, 'idle status detected');
-    $unknown = \LLRuntimeTest\llSyncTransport(null, []);
+    $unknown = \LLRuntimeTest\fppListenLiveSyncTransport(null, []);
     rt_check($unknown['available'] === false && $unknown['playing'] === false, 'unknown transport when fppd unreachable');
-    $paused = \LLRuntimeTest\llSyncTransport(['status_name' => 'paused', 'current_song' => 'song.mp3', 'current_sequence' => 'show.fseq'], []);
+    $paused = \LLRuntimeTest\fppListenLiveSyncTransport(['status_name' => 'paused', 'current_song' => 'song.mp3', 'current_sequence' => 'show.fseq'], []);
     rt_check($paused['playing'] === false, 'paused FPP is not treated as playing even with media fields');
 
     rt_case('clock gate release');
     $gateT = ['elapsed' => 12.0, 'current_song' => 'song.mp3', 'current_sequence' => 'show.fseq'];
-    rt_check(\LLRuntimeTest\llGateClockReset($gateT, ['media' => 'song.mp3', 'extrapolated_seconds' => 12.3, 'file_type' => 'media'], 1),
+    rt_check(\LLRuntimeTest\fppListenLiveGateClockReset($gateT, ['media' => 'song.mp3', 'extrapolated_seconds' => 12.3, 'file_type' => 'media'], 1),
              'gate releases when native and fppd agree for the same song');
-    rt_check(!\LLRuntimeTest\llGateClockReset($gateT, ['media' => 'song.mp3', 'extrapolated_seconds' => 95.0, 'file_type' => 'media'], 1),
+    rt_check(!\LLRuntimeTest\fppListenLiveGateClockReset($gateT, ['media' => 'song.mp3', 'extrapolated_seconds' => 95.0, 'file_type' => 'media'], 1),
              'gate stays closed while the native clock is stale');
-    rt_check(!\LLRuntimeTest\llGateClockReset($gateT, ['media' => 'old.mp3', 'extrapolated_seconds' => 12.1, 'file_type' => 'media'], 1),
+    rt_check(!\LLRuntimeTest\fppListenLiveGateClockReset($gateT, ['media' => 'old.mp3', 'extrapolated_seconds' => 12.1, 'file_type' => 'media'], 1),
              'gate stays closed while native media does not match');
-    rt_check(\LLRuntimeTest\llGateClockReset($gateT, ['media' => 'old.mp3', 'extrapolated_seconds' => 95.0, 'file_type' => 'media'], 11),
+    rt_check(\LLRuntimeTest\fppListenLiveGateClockReset($gateT, ['media' => 'old.mp3', 'extrapolated_seconds' => 95.0, 'file_type' => 'media'], 11),
              'gate times out rather than hanging forever');
 
     rt_case('apply transport to sync');
@@ -247,7 +257,7 @@ namespace {
         'has_media' => true, 'media' => 'show.fseq', 'file_type' => 'sequence',
         'seconds' => 7, 'extrapolated_seconds' => 7, 'duration' => 300,
     ];
-    $mapped = \LLRuntimeTest\llApplyTransportToSync($base, [
+    $mapped = \LLRuntimeTest\fppListenLiveApplyTransportToSync($base, [
         'status_name' => 'playing', 'current_song' => 'song.mp3',
         'current_sequence' => 'show.fseq', 'current_playlist' => 'Saturday',
     ], 1000);
@@ -256,14 +266,14 @@ namespace {
     rt_check($mapped['has_media'] === true && is_array($mapped['transport']),
              'mapped sync carries transport');
 
-    $silent = \LLRuntimeTest\llApplyTransportToSync($base, [
+    $silent = \LLRuntimeTest\fppListenLiveApplyTransportToSync($base, [
         'status_name' => 'playing', 'current_song' => '', 'current_sequence' => 'show.fseq',
     ], 1000);
     rt_check($silent['has_media'] === false && $silent['file_type'] === 'sequence-silent',
              'sequence without audio goes idle instead of decoding .fseq');
 
     rt_case('reanchor master');
-    $re = \LLRuntimeTest\llReanchorMaster([
+    $re = \LLRuntimeTest\fppListenLiveReanchorMaster([
         'extrapolated_seconds' => 10.0,
         'snapshot_wall_ms' => 99000,
     ], 99250);
@@ -271,7 +281,7 @@ namespace {
              'master_seconds advanced by response age');
 
     rt_case('transport gate');
-    $gated = \LLRuntimeTest\llApplyTransportGate([
+    $gated = \LLRuntimeTest\fppListenLiveApplyTransportGate([
         'has_media' => true, 'media' => 'old.mp3',
         'seconds' => 95.0, 'extrapolated_seconds' => 95.0, 'master_seconds' => 95.0,
     ], ['elapsed' => 12.5], true, 1000);
@@ -279,31 +289,31 @@ namespace {
              'pending transition is not claimed exact');
     rt_check(abs((float)$gated['master_seconds'] - 12.5) < 0.001,
              'transition master is seeded from fppd elapsed, not the stale native clock');
-    $cacheDir = \LLRuntimeTest\llGetCacheDir();
+    $cacheDir = \LLRuntimeTest\fppListenLiveGetCacheDir();
     rt_check(is_string($cacheDir) && is_dir($cacheDir) && is_writable($cacheDir),
              'cache directory is writable even when plugindata is root-owned');
 
     rt_case('global stream session cap');
-    $registry = \LLRuntimeTest\llStreamSessionRegistryFile();
+    $registry = \LLRuntimeTest\fppListenLiveStreamSessionRegistryFile();
     $lock = $cacheDir . '/ll_stream_sessions.lock';
     @unlink($registry);
     $ids = [];
     for ($i = 0; $i < 4; $i++) {
-        $id = \LLRuntimeTest\llStreamSessionAcquire();
+        $id = \LLRuntimeTest\fppListenLiveStreamSessionAcquire();
         rt_check(is_string($id) && $id !== '', "stream session $i acquired");
         if (is_string($id)) $ids[] = $id;
     }
-    rt_check(\LLRuntimeTest\llStreamSessionAcquire() === null,
+    rt_check(\LLRuntimeTest\fppListenLiveStreamSessionAcquire() === null,
              'fifth concurrent stream session is rejected');
     if (isset($ids[0])) {
-        \LLRuntimeTest\llStreamSessionHeartbeat($ids[0]);
-        \LLRuntimeTest\llStreamSessionRelease($ids[0]);
+        \LLRuntimeTest\fppListenLiveStreamSessionHeartbeat($ids[0]);
+        \LLRuntimeTest\fppListenLiveStreamSessionRelease($ids[0]);
     }
-    $replacement = \LLRuntimeTest\llStreamSessionAcquire();
+    $replacement = \LLRuntimeTest\fppListenLiveStreamSessionAcquire();
     rt_check(is_string($replacement) && $replacement !== '',
              'released stream slot can be reacquired');
     foreach (array_merge(array_slice($ids, 1), is_string($replacement) ? [$replacement] : []) as $id) {
-        \LLRuntimeTest\llStreamSessionRelease($id);
+        \LLRuntimeTest\fppListenLiveStreamSessionRelease($id);
     }
     @unlink($registry);
     @unlink($lock);
@@ -311,7 +321,7 @@ namespace {
     rt_case('one-shot fresh status');
     $tf = $cacheDir . '/ll_transport.json';
     @file_put_contents($tf, json_encode(['key' => 'x', 'fresh' => true]));
-    rt_check(\LLRuntimeTest\llConsumeFreshTransportStatus() === true,
+    rt_check(\LLRuntimeTest\fppListenLiveConsumeFreshTransportStatus() === true,
              'a media-key change requests one fresh fppd status');
     $after = @json_decode(@file_get_contents($tf), true);
     rt_check(is_array($after) && empty($after['fresh']),

@@ -8,7 +8,7 @@
 <ol>
     <li>Install via <b>Content Setup → Plugin Manager</b> (or from the JSON URL).</li>
     <li>Enable <b>MultiSync</b> in FPP Settings → MultiSync for exact sync across players/remotes.</li>
-    <li>Open <b>Content Setup → Listen Live</b> — you'll land on the <b>Listen</b> tab.</li>
+    <li>Open <b>Status/Control → Listen Live</b> for the player (or <b>Content Setup → Listen Live</b> for Config).</li>
     <li>Start a playlist/schedule so audio is playing.</li>
     <li>Playback starts automatically when FPP is playing (tap <b>Tap to start audio</b> if blocked). Exact frame sync is on by default on the first visit; the status beside the player shows sync state and drift.</li>
     <li>Adjust <b>Volume</b> — stored per browser in <code>localStorage</code>. Mute is never persisted; each page load starts unmuted.</li>
