@@ -50,10 +50,10 @@ for f in "${PLUGIN_DIR}/scripts/"*.sh "${PLUGIN_DIR}/scripts/"*.php; do
     [ -f "$f" ] && chmod 0755 "$f" 2>/dev/null || true
 done
 
-# Check ffmpeg (FPP installs the declared dependency on supported versions)
+# Check ffmpeg (FPP 10 Plugin Manager installs the declared ffmpeg dependency)
 if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "fpp-ListenLive: WARNING - ffmpeg not found. Install with: apt update && apt install -y ffmpeg"
-    echo "fpp-ListenLive: File-sync fallback will be used until ffmpeg is available."
+    echo "fpp-ListenLive: FFmpeg is required for live audio capture."
 else
     echo "fpp-ListenLive: ffmpeg found at $(command -v ffmpeg)"
 fi
@@ -68,9 +68,10 @@ fi
 
 # Build native sync plugin (frame-exact MultiSync) if build tools and FPP headers
 # are present. This provides /api/plugin-apis/ListenLive/sync and /ListenLive/clock
-# with a monotonic clock; the file-sync fallback works without it, but exact sync
-# requires the .so. Pass SRCDIR explicitly so the build uses the installed FPP
-# headers regardless of where FPPDIR points.
+# with a monotonic clock; exact sync requires the native library, while the
+# player can still degrade to the status-poll fallback without it. Pass SRCDIR
+# explicitly so the build uses the installed FPP headers regardless of where
+# FPPDIR points.
 FPP_SRC_DIR="${FPPDIR:-/opt/fpp}/src"
 if [ -f "${FPP_SRC_DIR}/Plugin.h" ] && [ -f "${PLUGIN_DIR}/Makefile" ]; then
     echo "fpp-ListenLive: Building native component..."
@@ -80,16 +81,15 @@ if [ -f "${FPP_SRC_DIR}/Plugin.h" ] && [ -f "${PLUGIN_DIR}/Makefile" ]; then
         # No chown is needed; if a future FPP needs one, target only these files.
         find "${PLUGIN_DIR}" -maxdepth 1 -type f -name 'libfpp-ListenLive.*' -exec chmod 0644 {} + 2>/dev/null || true
     else
-        echo "fpp-ListenLive: Native build failed - file-sync fallback will be used. Check ${FPP_SRC_DIR} exists and build tools are installed (build-essential)."
+        echo "fpp-ListenLive: Native build failed - exact sync will use the status-poll fallback. Check ${FPP_SRC_DIR} exists and build tools are installed (build-essential)."
     fi
 else
-    echo "fpp-ListenLive: Skipping native build (FPP headers not found at ${FPP_SRC_DIR}/Plugin.h) - file-sync fallback will be used."
+    echo "fpp-ListenLive: Skipping native build (FPP headers not found at ${FPP_SRC_DIR}/Plugin.h) - exact sync will use the status-poll fallback."
 fi
 
 # Request fppd restart so new native component is picked up. PluginManager only
-# reads native plugins at startup, and hot-load is FPP 10+ only; FPP 8/9 still
-# need a full restart. The safe snippet handles set -u and missing FPPDIR (see
-# lint_plugin.py RESTART_FLAG_SNIPPET).
+# reads native plugins at startup, so a full restart is needed. The safe snippet
+# handles set -u and missing FPPDIR (see lint_plugin.py RESTART_FLAG_SNIPPET).
 if [ -f "${FPPDIR:-/opt/fpp}/scripts/common" ]; then
     ( set +u; source "${FPPDIR:-/opt/fpp}/scripts/common" && setSetting restartFlag 1 ) || true
 elif [ -f "/opt/fpp/scripts/common" ]; then

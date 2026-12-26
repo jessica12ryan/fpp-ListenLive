@@ -5,8 +5,8 @@ do
     case $var in
         -l|--list)
             # Only advertise C++ if the native library was actually built.
-            # File-sync fallback works without it, so avoid Warning ID 5
-            # ("Could not load plugin") when headers/build tools were missing.
+            # Avoid Warning ID 5 ("Could not load plugin") when headers/build
+            # tools were missing; the player can still use the status fallback.
             DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
             if [ -f "${DIR}/libfpp-ListenLive.so" ] || [ -f "${DIR}/libfpp-ListenLive.dylib" ]; then
                 echo "c++"

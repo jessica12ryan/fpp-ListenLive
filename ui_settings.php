@@ -11,9 +11,9 @@
  *
  * Usage in pages (after FPP framework include):
  *   require_once __DIR__ . '/ui_settings.php';
- *   $llSettings = llUISettings();
+ *   $llSettings = fppListenLiveUISettings();
  */
-function llUISettings() {
+function fppListenLiveUISettings() {
     $defaults = [
         'enabled' => 1,
         'source' => 'auto',

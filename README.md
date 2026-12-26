@@ -7,18 +7,18 @@
 Listen Live lets you monitor the audio FPP is sending to your audience from **Content Setup → Listen Live**, without extra hardware or an external server.
 
 - **Exact frame sync (primary path):** Web Audio is on by default on the first visit. The player reads FPP's native MultiSync clock, estimates its offset with a monotonic round-trip measurement (never by comparing browser and server wall clocks), and anchors a Web Audio timeline so each chunk's content time equals the FPP master position at the moment it is scheduled to sound. It fetches **multi-second raw PCM blocks** from `api/plugin/fpp-ListenLive/media?file=...&seek=...&duration=4&format=pcm` and slices them into 0.5 s `AudioBuffer`s in the browser — one ffmpeg process per block instead of per chunk. No MP3 encoder/decoder priming. About **0.5 s** of audible latency is queued (more when the tab is hidden); chunks may be *scheduled* further ahead to ride out slow fetches, but that prefetch depth never delays what you hear. Drift is measured against the master clock and corrected with small nudges or a hard resync; the live value is shown in `#ll_exact_status`.
-- **MultiSync:** the native plugin hooks both **media** and **sequence** sync packets, so a playlist of `.fseq` sequences is timed from the same master clock as an MP3. Enable **MultiSync** in FPP Settings for exact timing across players and remotes. "Exact" is only claimed when the API reports `source: c++` (or the native handoff `source: file`) and `confidence: exact`; otherwise the status is explicitly labeled **NOT frame-exact** even though audio keeps playing.
-- **Automatic raw-stream fallback:** if Web Audio cannot fetch or decode media blocks (for example, no media file or a decode failure), after repeated failures the player switches to `api/plugin/fpp-ListenLive/stream` (`audio/mpeg`) and clearly labels it **best-effort / NOT frame-exact**. That endpoint first streams the current media file from FPP's media tree (seeked to the current position) and falls back to live capture (PipeWire/PulseAudio/ALSA). Browser buffering adds unmeasured latency, so it cannot be frame-locked to MultiSync.
+- **MultiSync:** the native plugin hooks both **media** and **sequence** sync packets, so a playlist of `.fseq` sequences is timed from the same master clock as an MP3. Enable **MultiSync** in FPP Settings for exact timing across players and remotes. "Exact" is only claimed when the API reports `source: c++` and `confidence: exact`; otherwise the status is explicitly labeled **NOT frame-exact** even though audio keeps playing.
+- **Automatic live-stream fallback:** if Web Audio cannot fetch or decode media blocks (for example, no media file or a decode failure), after repeated failures the player switches to `api/plugin/fpp-ListenLive/stream` (`audio/mpeg`) and clearly labels it **best-effort / NOT frame-exact**. That endpoint always captures FPP's live audio output from the configured capture source (monitor/loopback by default; explicit PulseAudio/ALSA selections may target a physical input); it never streams media files or seeks within them. Browser buffering adds unmeasured latency, so it cannot be frame-locked to MultiSync.
 - **FPP drives the transport:** `/sync` also carries a compact `transport` block from a cached fppd status read. Opening the page while a show is on air attempts to start automatically: Web Audio is tried first, then the native stream. If the browser blocks audible autoplay, a **Tap to start audio** button appears (any first click on the page also works). An explicit Pause is in-memory only for the current page. Track/sequence changes uncover the native stream to bridge the switch, wait for the native and fppd clocks to agree, then cut over exactly once from the stable master. An ended playlist goes idle (with no background music) and the player clears its stream cleanly instead of reporting errors; a new playlist auto-starts again.
 - Live status shows the current playlist, sequence/song, and elapsed time; the Listen page polls status every **1 s** (the exact clock polls `/sync` at 4 Hz independently).
 - Volume is saved per browser in `localStorage`. **Mute is never persisted** — every page load starts unmuted.
 
 ## Requirements
 
-- **FPP 8.x, 9.x, 10.x, or 11.x** (all four version ranges are declared in `pluginInfo.json`).
-- **ffmpeg** on the FPP host. It is declared as a dependency in `pluginInfo.json`: FPP Plugin Manager installs it on FPP 10+, and the installer handles older releases. If you need to install it yourself on an older release, run `apt update && apt install -y ffmpeg` as root on the FPP host.
+- **FPP 10.x** (10.0–10.99 is the only supported range declared in `pluginInfo.json`).
+- **ffmpeg** on the FPP host. It is declared as a dependency in `pluginInfo.json`, so FPP Plugin Manager installs it automatically. If it is missing, run `apt update && apt install -y ffmpeg` as root on the FPP host.
 - **MultiSync enabled** (FPP Settings → MultiSync) for exact frame sync across players/remotes. Without it the player still works using the PHP status-poll fallback.
-- A capture backend for the raw stream: PipeWire/PulseAudio monitor sources are preferred, or an ALSA capture device. File Sync can also be selected as the capture source.
+- A capture backend for the live stream: PipeWire/PulseAudio monitor sources are preferred, or an ALSA loopback device (`snd-aloop`). Auto mode uses only monitors/loopbacks. Explicitly selecting PulseAudio or ALSA uses the source/device you enter and may capture a physical microphone or line-in input.
 - Internal caches (fppd status, durations, detection) fall back to a writable directory under `plugindata` if the plugin data directory is root-owned; the installer now chowns it to the FPP user for new installs.
 - A modern browser with Web Audio support, on the same LAN as FPP.
 
@@ -67,11 +67,11 @@ Open **Content Setup → Listen Live → Config**:
 | Setting | Description |
 |---------|-------------|
 | **Enable Live Streaming** | Master on/off. When off, `/stream` returns HTTP 503. |
-| **Audio Source** | `Auto`, `PulseAudio`, `ALSA`, or `File Sync`. `Auto` prefers the FPP PipeWire/Pulse monitor source (the full show mix), then falls back to other capture devices. |
-| **Pulse Source / ALSA Device** | `auto` / `default` is usually correct; override only if you know the exact source or device name. |
+| **Audio Source** | `Auto`, `PulseAudio`, or `ALSA`. `Auto` uses only monitor/loopback sources (prefers the FPP PipeWire/Pulse monitor for the full show mix) and never physical inputs. Explicit PulseAudio/ALSA honors the entered source or device, which may be a microphone or line-in input. |
+| **Pulse Source / ALSA Device** | `auto` / `default` is usually correct; override only if you know the exact source or device name. Explicit selections may capture physical inputs. |
 | **Bitrate / Sample Rate / Channels** | Defaults: `128k`, `44100 Hz`, stereo — a good quality/CPU balance. Lower the bitrate if CPU load is a problem. |
 
-Click **Save Settings**, then **Test Capture** to verify that ffmpeg can open the selected source (a short capture probe).
+Click **Save Settings**, then **Test Capture** to verify that ffmpeg can open the selected source (a ~3-second low-priority, in-memory capture probe).
 
 The **Exact frame sync** toggle lives on the **Listen** page, next to the player, not in Config.
 
@@ -81,8 +81,8 @@ The **Exact frame sync** toggle lives on the **Listen** page, next to the player
 Web Audio (exact, default)                      Raw stream (best-effort fallback)
 --------------------------------                ------------------------------------
 /sync -> native MultiSync media/sequence clock  /stream -> ffmpeg captures the
-   |      master_seconds at response time                  FPP audio output
-   |      + RTT/2 (monotonic), no wall clocks              (PipeWire/Pulse/ALSA)
+   |      master_seconds at response time                  FPP live audio output
+   |      + RTT/2 (monotonic), no wall clocks              (monitor/loopback default)
    |                                                       |
 /media?file=...&seek=...&duration=4&format=pcm           |
    |  Int16Array -> AudioBuffer (no decoding)              v
@@ -101,7 +101,7 @@ See [apiDocs.json](apiDocs.json) for the native sync/clock route schemas.
 
 ## Privacy
 
-Audio is captured on the FPP host and streamed to your browser **on your LAN**. The browser never requests camera or microphone permission, and no camera is used. Live capture uses a PipeWire/PulseAudio monitor, an ALSA loopback, or the capture device you select in Config — on hardware with a microphone attached, a fallback device may be a mic input, so the plugin declares microphone access with no storage. Captured audio is streamed only to browsers on your LAN and is never written to disk. Nothing is sent off-box, and there is no telemetry, advertising, or donations. Your browser keeps its volume and Exact-sync toggle preferences in `localStorage` (mute is never saved). Settings stay in FPP's plugin configuration and the log stays under `<mediadir>/logs/`.
+Audio is captured on the FPP host and streamed to your browser **on your LAN**. The browser never requests camera or microphone permission, and no camera is used. Auto capture uses only PipeWire/PulseAudio monitor sources or an ALSA loopback. Explicitly selecting a PulseAudio source or ALSA device in Config can capture a physical microphone or line-in input, so the plugin declares microphone access with no storage. Captured audio is streamed only to browsers on your LAN and is never written to disk. The plugin has no telemetry, advertising, or donations, and sends nothing off-box itself; if BackgroundMusic or AfterHours is configured with an internet-radio stream URL, that configured URL may be fetched/proxied only when selected for playback. Your browser keeps its volume and Exact-sync toggle preferences in `localStorage` (mute is never saved). Settings stay in FPP's plugin configuration and the log stays under `<mediadir>/logs/`.
 
 ## API Endpoints
 
@@ -112,15 +112,14 @@ All endpoints are under `api/plugin/fpp-ListenLive/`:
 | GET | `status` | Plugin settings, FPP status, capture detection, timing |
 | GET | `diagnostics` | ffmpeg / audio device checks and candidate capture commands |
 | GET | `nowplaying` | Raw `/api/fppd/status` proxy |
-| GET | `stream` | MP3 fallback stream: file-sync of current media first, then live capture (best-effort, not frame-exact) |
+| GET | `stream` | Live MP3 capture stream (live capture only; best-effort, not frame-exact) |
 | GET | `media?file=...&seek=...&duration=...&format=pcm` | Raw PCM block for Web Audio exact scheduling (also supports MP3/Range) |
 | GET | `sync` | PHP wrapper for the native MultiSync clock / status-poll fallback |
 | GET | `clock` | PHP wrapper for the native monotonic/wall clock |
 | GET | `icon` | Serves the bundled `icon.png` (used by the menu entry) |
 | POST | `save` | Save configuration |
-| POST | `test` | Short ffmpeg capture probe (Test Capture) |
+| POST | `test` | Short in-memory ffmpeg capture probe (Test Capture) |
 | GET | `logs` | Last 100 plugin log lines |
-| GET | `check-updates` | Read-only local/remote SHA check |
 
 Use FPP's Plugin Manager for plugin management and FPP's own UI for FPPD controls.
 
@@ -133,7 +132,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the full host-side check list (`php -
 - **Not frame-exact / players or remotes drift:** enable MultiSync in FPP Settings → MultiSync and check `#ll_exact_status` on the Listen page; `source: fallback` means the PHP status poll is in use.
 - **"best-effort / NOT frame-exact" label:** Web Audio could not fetch/decode media chunks; the raw `/stream` fallback is active. Check that media is actually playing and that the media file can be decoded.
 - **No audio / stream error:** confirm a playlist is playing, verify ffmpeg capture with **Config → Test Capture**, and check **Status → Diagnostics** for capture devices.
-- **Choppy audio:** confirm `#ll_exact_status` says `exact` and MultiSync is enabled; the exact PCM path does not use the bitrate setting. Bitrate/channel changes only affect the best-effort fallback stream. Check FPP CPU load if the fallback path is active.
+- **Choppy audio:** confirm `#ll_exact_status` says `exact` and MultiSync is enabled; the exact PCM path does not use the bitrate setting. Bitrate/channel changes only affect the live MP3 stream. Check FPP CPU load if that path is active.
 - **Logs:** `tail -50 <mediadir>/logs/plugin-fpp-ListenLive.log` (default: `/home/fpp/media/logs/plugin-fpp-ListenLive.log`).
 
 ## License

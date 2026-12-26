@@ -10,14 +10,11 @@
  * Deadline evaluation happens at read time (view), not on a timer.
  */
 
-class LLSyncTiming
+class FPPListenLiveTiming
 {
     // PulseMesh-equivalent windows — generous multiples of tick/poll
     const IDLE_SETTLE_MS = 250;          // cf PendingInsertMirror idleSettleMs
     const IMMEDIATE_TIMEOUT_MS = 2000;   // cf immediateStartTimeoutMs
-    const SEEK_LATENCY_S = 1.3;          // ffmpeg startup + network, api.php:1117
-    const SEEK_LATENCY_SEAMLESS_S = 0.5; // next-track resume api.php:1144
-    const BYTES_PER_SEC_128K = 16000;    // 128k mp3 byte-offset fallback api.php:1171
 
     /**
      * Format seconds as MM:SS — identical to listen.php:formatTime
@@ -28,24 +25,6 @@ class LLSyncTiming
         $m = intdiv($sec, 60);
         $s = $sec % 60;
         return sprintf('%02d:%02d', $m, $s);
-    }
-
-    /**
-     * Where to seek when (re)starting a file-sync stream so the listener
-     * is fractionally *behind* FPP, never ahead. Never negative.
-     */
-    public static function seekPosition(float $elapsed, float $latency = self::SEEK_LATENCY_S): float
-    {
-        $v = $elapsed - $latency;
-        return $v > 0 ? $v : 0.0;
-    }
-
-    /**
-     * Byte offset estimate for raw mp3 byte-seek fallback (128k).
-     */
-    public static function byteOffset(float $elapsed, float $latency = self::SEEK_LATENCY_S, int $bytesPerSec = self::BYTES_PER_SEC_128K): int
-    {
-        return (int)(self::seekPosition($elapsed, $latency) * $bytesPerSec);
     }
 
     /**
@@ -115,7 +94,7 @@ class LLSyncTiming
 
     /**
      * Confidence at read time. PulseMesh rule: still deciding => unresolved.
-     * For file-sync the window is IDLE_SETTLE_MS after a track change.
+     * The window is IDLE_SETTLE_MS after a track change.
      * Caller passes nowMs (monotonic) and announcedAtMs (monotonic of last media change).
      */
     public static function confidence(float $nowMs, ?float $announcedAtMs, bool $hasMedia): string
@@ -142,24 +121,6 @@ class LLSyncTiming
     public static function wallClockMs(): int
     {
         return (int)(microtime(true) * 1000);
-    }
-
-    /**
-     * Compute ffmpeg args for file-sync (pure, returns array for testability).
-     * -t counts from seekPos (elapsed - latency), so it must cover
-     * remaining + latency or the track tail is cut short. Mirrors api.php.
-     */
-    public static function ffmpegSeekArgs(float $elapsed, float $duration, bool $isSeamlessNext = false): array
-    {
-        $latency = $isSeamlessNext ? self::SEEK_LATENCY_SEAMLESS_S : self::SEEK_LATENCY_S;
-        $seekPos = self::seekPosition($elapsed, $latency);
-        $remaining = self::remaining($duration, $elapsed);
-        $durationArg = $remaining > 0 ? sprintf(' -t %.1f', $remaining + $latency + 0.5) : '';
-        return [
-            'seekPos' => $seekPos,
-            'remaining' => $remaining,
-            'durationArg' => $durationArg,
-        ];
     }
 
     // --- Exact-scheduling math (mirrored by llClock/llExactAudio in listen.php) ---

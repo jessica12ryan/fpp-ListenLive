@@ -2,17 +2,24 @@
 	"repoName": "fpp-ListenLive",
 	"name": "Listen Live Plugin for FPP",
 	"author": "jessica12ryan",
-	"description": "Listen to your show's audio in the FPP UI. Frame-exact playback uses FPP's MultiSync clock with raw PCM blocks scheduled by Web Audio; playback auto-starts with FPP and the best-effort MP3 fallback streams the current media file before live capture. Includes live status and volume control. Captured audio is never stored and stays on your LAN.",
+	"description": "Listen to your show's live audio in the FPP UI. Frame-exact playback uses FPP's MultiSync clock with raw PCM blocks scheduled by Web Audio; playback auto-starts with FPP, and the best-effort MP3 fallback captures live audio output (monitor/loopback by default). Includes live status and volume control. Captured audio is never stored and stays on your LAN.",
 	"minMemoryMB": 512,
-	"minCpuCores": 1,
+	"minCpuCores": 2,
 	"homeURL": "https://github.com/jessica12ryan/fpp-ListenLive",
 	"srcURL": "https://github.com/jessica12ryan/fpp-ListenLive.git",
 	"bugURL": "https://github.com/jessica12ryan/fpp-ListenLive/issues",
 	"iconURL": "https://raw.githubusercontent.com/jessica12ryan/fpp-ListenLive/main/icon.png",
 	"releaseNotesStyle": "gitHistory",
 	"privacy": {
-		"summary": "Streams FPP's audio to your browser on your LAN. Capture uses an output monitor/loopback or the device you choose in Config, which on some hardware is a microphone. Nothing is stored or sent off-box.",
-		"sends": [],
+		"summary": "Streams FPP's live audio to browsers on your LAN from a monitor/loopback or an explicitly selected device (which may be a microphone). Nothing is stored or sent off-box.",
+		"sends": [
+			{
+				"to": "your internet-radio stream URL configured in BackgroundMusic or AfterHours",
+				"what": "a request to fetch the configured internet-radio stream URL",
+				"why": "proxy or redirect that radio stream when selected for playback",
+				"alwaysOn": false
+			}
+		],
 		"collects": [],
 		"sensors": [
 			{
@@ -25,54 +32,31 @@
 			{
 				"kind": "core-settings",
 				"what": "Sets FPP's restartFlag on install/uninstall so fppd reloads the native sync plugin"
+			},
+			{
+				"kind": "download",
+				"what": "Installs FFmpeg from the OS apt package source as the declared ffmpeg dependency"
 			}
 		],
 		"closedCode": false,
-		"other": "Camera access: none. The browser never requests camera or microphone permission. On the host, live capture uses ffmpeg with a PipeWire/PulseAudio monitor, an ALSA loopback, or the capture device chosen in Config; on hardware with a microphone attached, a fallback device may be a mic input. Captured audio is streamed only to browsers on your LAN and is never written to disk. Settings are stored by FPP in <mediadir>/config/plugin.fpp-ListenLive (not in the plugin directory); a legacy config/settings.json is migrated to <mediadir>/plugindata/fpp-ListenLive on install. Logs go to <mediadir>/logs/plugin-fpp-ListenLive.log. Your browser keeps its volume and Exact-sync toggle preferences in localStorage; mute is never saved."
+		"other": "Camera access: none; the browser never requests camera or microphone permission. On the host, live capture uses FFmpeg with a PipeWire/PulseAudio monitor, an ALSA loopback, or a PulseAudio/ALSA device explicitly selected in Config, which may be a physical microphone or line-in input. Captured audio streams only to browsers on your LAN and is never written to disk. Settings are stored by FPP in <mediadir>/config/plugin.fpp-ListenLive; logs go to <mediadir>/logs/plugin-fpp-ListenLive.log. Your browser keeps volume and Exact-sync toggle preferences in localStorage; mute is never saved."
 	},
 	"versions": [
 		{
-			"minFPPVersion": "8.0",
-			"maxFPPVersion": "8.99",
-			"branch": "main",
-			"sha": "",
-			"allowUpdates": 1,
-			"dependencies": {
-				"plugins": [],
-				"packages": ["ffmpeg"],
-				"scripts": []
-			}
-		},
-		{
-			"minFPPVersion": "9.0",
-			"maxFPPVersion": "9.99",
-			"branch": "main",
-			"sha": "",
-			"allowUpdates": 1,
-			"dependencies": {
-				"plugins": [],
-				"packages": ["ffmpeg"],
-				"scripts": []
-			}
-		},
-		{
 			"minFPPVersion": "10.0",
-			"maxFPPVersion": "0",
+			"maxFPPVersion": "10.99",
 			"branch": "main",
 			"sha": "",
 			"allowUpdates": 1,
-			"dependencies": {
-				"plugins": [],
-				"packages": ["ffmpeg"],
-				"scripts": []
-			}
-		},
-		{
-			"minFPPVersion": "11.0",
-			"maxFPPVersion": "0",
-			"branch": "main",
-			"sha": "",
-			"allowUpdates": 1,
+			"platforms": [
+				"Raspberry Pi",
+				"BeagleBone Black",
+				"BeagleBone 64",
+				"Armbian",
+				"Debian",
+				"Ubuntu",
+				"Fedora"
+			],
 			"dependencies": {
 				"plugins": [],
 				"packages": ["ffmpeg"],

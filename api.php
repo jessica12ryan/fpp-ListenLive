@@ -9,29 +9,29 @@
  * #############################################################
  */
 
-define('LL_PLUGIN_DIR', __DIR__);
-define('LL_PLUGIN_NAME', 'fpp-ListenLive');
-define('LL_SETTINGS_FILE', LL_PLUGIN_DIR . '/config/settings.json'); // legacy fallback
+define('FPP_LISTENLIVE_PLUGIN_DIR', __DIR__);
+define('FPP_LISTENLIVE_PLUGIN_NAME', 'fpp-ListenLive');
+define('FPP_LISTENLIVE_LEGACY_SETTINGS_FILE', FPP_LISTENLIVE_PLUGIN_DIR . '/config/settings.json'); // legacy fallback
 // Single canonical log: <logdir>/plugin-fpp-ListenLive.log (§1)
 function llGetLogFile() {
     // Prefer FPP's own logDirectory (§1 snippet) — falls back to daemon LOGDIR
     if (isset($GLOBALS['settings']['logDirectory']) && is_string($GLOBALS['settings']['logDirectory']) && $GLOBALS['settings']['logDirectory'] !== '') {
-        return rtrim($GLOBALS['settings']['logDirectory'], '/') . '/plugin-' . LL_PLUGIN_NAME . '.log';
+        return rtrim($GLOBALS['settings']['logDirectory'], '/') . '/plugin-' . FPP_LISTENLIVE_PLUGIN_NAME . '.log';
     }
     $ld = getenv('LOGDIR');
-    if (is_string($ld) && $ld !== '') return rtrim($ld, '/') . '/plugin-' . LL_PLUGIN_NAME . '.log';
+    if (is_string($ld) && $ld !== '') return rtrim($ld, '/') . '/plugin-' . FPP_LISTENLIVE_PLUGIN_NAME . '.log';
     if (isset($GLOBALS['settings']['mediaDirectory']) && is_string($GLOBALS['settings']['mediaDirectory']) && $GLOBALS['settings']['mediaDirectory'] !== '') {
-        return rtrim($GLOBALS['settings']['mediaDirectory'], '/') . '/logs/plugin-' . LL_PLUGIN_NAME . '.log';
+        return rtrim($GLOBALS['settings']['mediaDirectory'], '/') . '/logs/plugin-' . FPP_LISTENLIVE_PLUGIN_NAME . '.log';
     }
-    return '/home/fpp/media/logs/plugin-' . LL_PLUGIN_NAME . '.log';
+    return '/home/fpp/media/logs/plugin-' . FPP_LISTENLIVE_PLUGIN_NAME . '.log';
 }
 function llGetPlugindataDir() {
     if (isset($GLOBALS['settings']['mediaDirectory']) && is_string($GLOBALS['settings']['mediaDirectory']) && $GLOBALS['settings']['mediaDirectory'] !== '') {
-        return rtrim($GLOBALS['settings']['mediaDirectory'], '/') . '/plugindata/' . LL_PLUGIN_NAME;
+        return rtrim($GLOBALS['settings']['mediaDirectory'], '/') . '/plugindata/' . FPP_LISTENLIVE_PLUGIN_NAME;
     }
     $md = getenv('MEDIADIR');
-    if (is_string($md) && $md !== '') return rtrim($md, '/') . '/plugindata/' . LL_PLUGIN_NAME;
-    return '/home/fpp/media/plugindata/' . LL_PLUGIN_NAME;
+    if (is_string($md) && $md !== '') return rtrim($md, '/') . '/plugindata/' . FPP_LISTENLIVE_PLUGIN_NAME;
+    return '/home/fpp/media/plugindata/' . FPP_LISTENLIVE_PLUGIN_NAME;
 }
 
 // Host-testable timing helper (no FPP deps) — mirrors PulseMesh discipline
@@ -67,7 +67,7 @@ function llAtomicJsonWrite($path, array $data) {
 // plugindata directory as root:root 0755 on some FPP images, while PHP-FPM runs
 // as the FPP user and cannot write there. Try a sibling under plugindata first
 // (parent is normally FPP-owned), then a namespaced temp dir. Only internal
-// caches live here — the native ll_sync.json handoff file stays in plugindata.
+// caches live here.
 function llGetCacheDir() {
     static $dir = null;
     if ($dir !== null) return $dir;
@@ -110,7 +110,7 @@ function llLoadSettings() {
         $found = false;
         $loaded = [];
         foreach (array_keys($defaults) as $k) {
-            $v = @ReadSettingFromFile($k, LL_PLUGIN_NAME);
+            $v = @ReadSettingFromFile($k, FPP_LISTENLIVE_PLUGIN_NAME);
             if ($v !== false && $v !== null && $v !== '') {
                 // Values are stored as strings; cast back to expected types
                 if (in_array($k, ['enabled','sample_rate','channels','volume'], true)) {
@@ -128,13 +128,13 @@ function llLoadSettings() {
     // Migration: the installer moves a legacy plugin-dir settings.json into
     // plugindata. Import it into FPP's config store once, then it is canonical.
     $migrated = llGetPlugindataDir() . '/settings.json';
-    $legacy = file_exists(LL_SETTINGS_FILE) ? LL_SETTINGS_FILE : $migrated;
+    $legacy = file_exists(FPP_LISTENLIVE_LEGACY_SETTINGS_FILE) ? FPP_LISTENLIVE_LEGACY_SETTINGS_FILE : $migrated;
     if (file_exists($legacy)) {
         $s = json_decode(@file_get_contents($legacy), true);
         if (is_array($s)) {
             $s = array_intersect_key($s, $defaults);
             if (llEnsureCommonLoaded() && !empty($s)) {
-                foreach ($s as $k => $v) @WriteSettingToFile($k, (string)$v, LL_PLUGIN_NAME);
+                foreach ($s as $k => $v) @WriteSettingToFile($k, (string)$v, FPP_LISTENLIVE_PLUGIN_NAME);
                 // Mark as imported so we don't rewrite the same values on every
                 // request; keep the original data in plugindata for reference.
                 if ($legacy === $migrated) @rename($migrated, $migrated . '.imported');
@@ -156,7 +156,7 @@ function llSaveSettings($s) {
         foreach ($s as $k => $v) {
             // WriteSettingToFile expects string; it handles quoting
             $str = is_bool($v) ? ($v ? '1' : '0') : (string)$v;
-            $res = @WriteSettingToFile($k, $str, LL_PLUGIN_NAME);
+            $res = @WriteSettingToFile($k, $str, FPP_LISTENLIVE_PLUGIN_NAME);
             if ($res === false) $ok = false;
         }
         return $ok;
@@ -225,7 +225,7 @@ function llDetectAudioSources($forceRefresh = false) {
     // every poll starves the PCM chunk ffmpeg processes on a Pi. A short TTL
     // keeps the UI honest without the constant shell-out storm.
     $cacheFile = llGetCacheDir() . '/ll_detection.json';
-    $cacheVersion = 2;
+    $cacheVersion = 3;
     if (!$forceRefresh && is_readable($cacheFile)) {
         $age = time() - (int)@filemtime($cacheFile);
         if ($age >= 0 && $age < 60) {
@@ -260,7 +260,7 @@ function llDetectAudioSources($forceRefresh = false) {
     if ($fmts && stripos($fmts, 'pipewire') !== false) {
         $result['ffmpeg_pipewire'] = true;
     }
-    // PipeWire detection — FPP 9+ uses PipeWire, pactl is pipewire-pulse compat
+    // PipeWire detection on FPP 10 — pactl is the pipewire-pulse compat layer.
     // Try FPP's own PipeWire API first (most reliable on FPP).
     // Real FPP 10 routes (www/api/controllers/pipewire.php): groups, sinks,
     // cards. There is no /audio/sources or /audio/plugin-sources route.
@@ -397,7 +397,7 @@ function llDetectAudioSources($forceRefresh = false) {
     $result['alsa_devices'] = array_values(array_unique($result['alsa_devices']));
     // liveAvailable: ffmpeg plus ANY capture backend (pipewire preferred,
     // pulse/alsa acceptable). FPP10 group sinks are fpp_group_* (not only
-    // fpp_group_default), so match the prefix. Never block file-sync on this.
+    // fpp_group_default), so match the prefix.
     $hasFppGroup = false;
     foreach ($result['pipewire_sources'] as $s) {
         if (strpos($s, 'fpp_group_') !== false) { $hasFppGroup = true; break; }
@@ -566,7 +566,8 @@ function llGetAfterHoursStatus() {
     return null;
 }
 
-function llGetFallbackMedia($fppStatus = null) {
+function llGetDetectedMedia($fppStatus = null) {
+    // Display/diagnostics only — never used to stream or sync audio.
     // Returns [ 'path' => ..., 'type' => 'fpp'|'background'|'afterhours', 'info' => ... ] or null
     // 1) FPP current song/sequence
     if ($fppStatus === null) $fppStatus = llGetFppStatus();
@@ -684,30 +685,28 @@ function llPathInMediaRoot($path) {
 }
 
 function llGetMediaPath($mediaName) {
-    // Reject NUL bytes outright (bypass realpath checks on some builds)
-    if (strpos($mediaName, "\0") !== false) return null;
-    // If already absolute path — only inside the media tree
-    if (strpos($mediaName, '/') === 0 && file_exists($mediaName) && llPathInMediaRoot($mediaName)) return $mediaName;
-    // FPP stores media in /home/fpp/media/music or /home/fpp/media/videos
-    $mediaRoot = llMediaRoot();
-    $bases = [
-        '/home/fpp/media/music',
-        '/home/fpp/media/videos',
-        '/home/fpp/media',
-        $mediaRoot . '/music',
-    ];
-    foreach ($bases as $base) {
-        if (!$base) continue;
-        $candidate = rtrim($base, '/') . '/' . $mediaName;
-        if (file_exists($candidate) && llPathInMediaRoot($candidate)) return $candidate;
-        // also try without subdir if mediaName already contains path
-        $candidate2 = rtrim($base, '/') . '/' . basename($mediaName);
-        if (file_exists($candidate2) && llPathInMediaRoot($candidate2)) return $candidate2;
+    // Reject NUL bytes outright (bypass realpath checks on some builds).
+    if (!is_string($mediaName) || $mediaName === '' || strpos($mediaName, "\0") !== false) return null;
+    // If already absolute — only inside the media tree.
+    if (strpos($mediaName, '/') === 0) {
+        if (file_exists($mediaName) && llPathInMediaRoot($mediaName)) return $mediaName;
+        return null;
     }
-    // fallback: search via find (limited) — do not read another plugin's /tmp (§5)
-    // confined to the media tree by construction
-    $out = trim(@shell_exec('find ' . escapeshellarg($mediaRoot) . ' -maxdepth 4 -name ' . escapeshellarg(basename($mediaName)) . ' 2>/dev/null | head -1') ?? '');
-    if ($out && file_exists($out) && llPathInMediaRoot($out)) return $out;
+    // Resolve only under FPP's configured media root; no hardcoded /home/fpp
+    // bases and no broad filesystem search. llPathInMediaRoot() enforces
+    // containment after resolving ../ segments and symlinks.
+    $mediaRoot = llMediaRoot();
+    $base = basename($mediaName);
+    $candidates = [
+        $mediaRoot . '/' . $mediaName,
+        $mediaRoot . '/music/' . $mediaName,
+        $mediaRoot . '/videos/' . $mediaName,
+        $mediaRoot . '/music/' . $base,
+        $mediaRoot . '/videos/' . $base,
+    ];
+    foreach (array_unique($candidates) as $candidate) {
+        if (file_exists($candidate) && llPathInMediaRoot($candidate)) return $candidate;
+    }
     return null;
 }
 
@@ -721,7 +720,7 @@ function llBuildFfmpegCommand($settings, $detection) {
 
     $source = $settings['source'] ?? 'auto';
 
-    // Build ordered attempts — prioritize PipeWire (FPP 9+), then Pulse, then ALSA
+    // Build ordered attempts — prioritize PipeWire (FPP 10), then Pulse, then ALSA.
     $attempts = [];
 
      // Helper to wrap ffmpeg with environment for pipewire/pulse socket access
@@ -749,12 +748,18 @@ function llBuildFfmpegCommand($settings, $detection) {
     $sudoPrefix = '';
     $sudoRootPrefix = '';
 
-    if ($source === 'auto' || $source === 'pulse' || $source === 'pipewire') {
-        // PipeWire first — prioritize the actual FPP mix (fpp_group_default.monitor) which carries show + background
+    $isMonitor = function ($name) {
+        $n = strtolower((string)$name);
+        return strpos($n, '.monitor') !== false || strpos($n, 'loopback') !== false;
+    };
+
+    if ($source === 'auto') {
+        // Automatic capture is restricted to monitor/loopback sinks so we never
+        // grab a microphone or line-in by accident.
         if (!empty($detection['pipewire'])) {
-            $monitors = array_filter($detection['pipewire_sources'], fn($s) => strpos($s, '.monitor') !== false);
-            usort($monitors, function($a,$b) {
-                $score = function($s) {
+            $monitors = array_values(array_filter($detection['pipewire_sources'], $isMonitor));
+            usort($monitors, function($a,$b) use ($isMonitor) {
+                $score = function($s) use ($isMonitor) {
                     if (strpos($s, 'fpp_group_default.monitor') !== false) return 0;
                     if (strpos($s, 'fpp_alsa_audio.monitor') !== false) return 1;
                     if (strpos($s, 'fpp_fx') !== false) return 2;
@@ -764,96 +769,54 @@ function llBuildFfmpegCommand($settings, $detection) {
                 };
                 return $score($a) - $score($b);
             });
-            // Prefer the FPP group monitor: it carries the show mix plus background audio.
-            $forced = ['fpp_group_default.monitor','fpp_alsa_audio.monitor','fpp_fx_g1_audio.monitor'];
-            foreach ($forced as $f) {
-                if (in_array($f, $monitors)) {
-                    $monitors = array_merge([$f], array_diff($monitors, [$f]));
-                } else {
-                    $attempts[] = [$sudoRootPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i ' . escapeshellarg($f), 'pipewire-pulse:' . $f];
-                }
-            }
-            // Capture via pw-record on the PipeWire graph — no privilege escalation (§5, §14)
-            if (@shell_exec('which pw-record 2>/dev/null')) {
-                foreach (['fpp_group_default','bgmusic_main','bgmusic_crossfade','fpp_alsa_audio','0'] as $tgt) {
-                    $attempts[] = [$envPrefix . 'pw-record --target ' . escapeshellarg($tgt) . ' - 2>/dev/null | ' . $ffmpeg . ' -hide_banner -loglevel error -f s16le -ar 48000 -ac 2 -i -', 'pw-record:' . $tgt];
-                }
-                $attempts[] = [$envPrefix . 'pw-record - --rate 48000 --channels 2 2>/dev/null | ' . $ffmpeg . ' -hide_banner -loglevel error -f s16le -ar 48000 -ac 2 -i -', 'pw-record:default'];
-            }
             foreach ($monitors as $src) {
-                // Capture PipeWire monitors as the web user; no privilege escalation.
                 $attempts[] = [$sudoRootPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i ' . escapeshellarg($src), 'pipewire-pulse:' . $src];
                 if (!empty($detection['ffmpeg_pipewire'])) {
                     $attempts[] = [$sudoRootPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pipewire -i ' . escapeshellarg($src), 'pipewire:' . $src];
                 }
+                // pw-record is only pointed at detected monitor/loopback sources.
+                if (@shell_exec('which pw-record 2>/dev/null')) {
+                    $attempts[] = [$envPrefix . 'pw-record --target ' . escapeshellarg($src) . ' - 2>/dev/null | ' . $ffmpeg . ' -hide_banner -loglevel error -f s16le -ar 48000 -ac 2 -i -', 'pw-record:' . $src];
+                }
             }
-            // Generic pulse default (pipewire-pulse)
-            $attempts[] = [$sudoRootPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i default', 'pipewire-pulse:default'];
-            $attempts[] = [$sudoRootPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i 0', 'pulse:0'];
-            $attempts[] = [$sudoRootPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i 1', 'pulse:1'];
         }
-        // Then Pulse
+        // Pulse monitors (when pipewire-pulse / PulseAudio exposes them).
         if (!empty($detection['pulse'])) {
-            $ps = $settings['pulse_source'] ?? 'auto';
-            if ($ps === 'auto') {
-                $monitor = null;
-                foreach ($detection['pulse_sources'] as $s) {
-                    if (strpos($s, '.monitor') !== false) { $monitor = $s; break; }
+            foreach ($detection['pulse_sources'] as $s) {
+                if ($isMonitor($s)) {
+                    $attempts[] = [$sudoPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i ' . escapeshellarg($s), 'pulse:' . $s];
                 }
-                if ($monitor) {
-                    $attempts[] = [$sudoPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i ' . escapeshellarg($monitor), 'pulse:' . $monitor];
-                }
-                $attempts[] = [$sudoPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i default', 'pulse:default'];
-                $attempts[] = [$sudoPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i 0', 'pulse:0'];
-            } else {
-                $attempts[] = [$sudoPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i ' . escapeshellarg($ps), 'pulse:' . $ps];
             }
-        } elseif ($source === 'auto') {
-            $attempts[] = [$sudoPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i default', 'pulse:default'];
-            $attempts[] = [$sudoPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i 0', 'pulse:0'];
         }
-        // Also try parecord as fallback
-        if (@shell_exec('which parecord 2>/dev/null')) {
-            $attempts[] = [$sudoPrefix . $envPrefix . 'parecord --monitor-stream 0 --file-format=wav - 2>/dev/null | ' . $ffmpeg . ' -hide_banner -loglevel error -i -', 'parecord:0'];
+        // ALSA loopback only — no default/hardware probing in automatic mode.
+        foreach (['hw:Loopback,1,0', 'hw:Loopback,0,0', 'dsnoop:Loopback'] as $dev) {
+            $attempts[] = [$sudoPrefix . $ffmpeg . ' -hide_banner -loglevel error -f alsa -i ' . escapeshellarg($dev), 'alsa:' . $dev];
         }
-    }
-    if ($source === 'alsa' || $source === 'auto') {
-        $alsaDev = $settings['alsa_device'] ?? 'default';
+    } elseif ($source === 'pulse' || $source === 'pipewire') {
+        // Explicit source selection: honors the configured device even if it is
+        // a physical input (UI warns about microphone/line-in selection).
+        $ps = trim((string)($settings['pulse_source'] ?? 'auto'));
+        if ($ps !== '' && $ps !== 'auto') {
+            $attempts[] = [$sudoPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i ' . escapeshellarg($ps), 'pulse:' . $ps];
+        } else {
+            foreach ($detection['pulse_sources'] as $s) {
+                if ($isMonitor($s)) {
+                    $attempts[] = [$sudoPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i ' . escapeshellarg($s), 'pulse:' . $s];
+                }
+            }
+            foreach ($detection['pipewire_sources'] as $s) {
+                if ($isMonitor($s)) {
+                    $attempts[] = [$sudoRootPrefix . $envPrefix . $ffmpeg . ' -hide_banner -loglevel error -f pulse -i ' . escapeshellarg($s), 'pipewire-pulse:' . $s];
+                }
+            }
+        }
+    } elseif ($source === 'alsa') {
+        // Explicit source selection: honors the chosen ALSA device. The UI warns
+        // that a physical device may be a microphone or line input.
+        $alsaDev = trim((string)($settings['alsa_device'] ?? 'default'));
+        if ($alsaDev === '') $alsaDev = 'default';
         $attempts[] = [$sudoPrefix . $ffmpeg . ' -hide_banner -loglevel error -f alsa -i ' . escapeshellarg($alsaDev), 'alsa:' . $alsaDev];
-        if ($alsaDev !== 'default') {
-            $attempts[] = [$sudoPrefix . $ffmpeg . ' -hide_banner -loglevel error -f alsa -i default', 'alsa:default'];
-        }
-        // Try common ALSA devices for USB and onboard — ordered by likelihood on FPP (USB often hw:1,0)
-        foreach (['hw:0,0','plughw:0,0','hw:1,0','plughw:1,0','hw:0,1','plughw:0,1','sysdefault','front','dsnoop:0','dsnoop:1'] as $dev) {
-            if ($dev !== $alsaDev) {
-                $attempts[] = [$sudoPrefix . $ffmpeg . ' -hide_banner -loglevel error -f alsa -i ' . escapeshellarg($dev), 'alsa:' . $dev];
-            }
-        }
-        // Also try Loopback for snd-aloop capture (captures whatever is sent to hw:Loopback,0,0)
-        $attempts[] = [$sudoPrefix . $ffmpeg . ' -hide_banner -loglevel error -f alsa -i hw:Loopback,1,0', 'alsa:Loopback'];
-        $attempts[] = [$sudoPrefix . $ffmpeg . ' -hide_banner -loglevel error -f alsa -i hw:Loopback,0,0', 'alsa:Loopback0'];
-        // Try dsnoop for shared capture when device is busy
-        $attempts[] = [$sudoPrefix . $ffmpeg . ' -hide_banner -loglevel error -f alsa -i dsnoop:Loopback', 'alsa:dsnoop'];
-        // Try to get FPP's configured audio output device via stable API (§3.4)
-        $fppAudio = '';
-        if (is_readable('/opt/fpp/www/common.php')) {
-            @include_once('/opt/fpp/www/common.php');
-            if (function_exists('getSetting')) {
-                $fppAudio = trim((string)@getSetting('AudioOutput'));
-            } elseif (isset($GLOBALS['settings']['AudioOutput'])) {
-                $fppAudio = trim((string)$GLOBALS['settings']['AudioOutput']);
-            }
-        }
-        if ($fppAudio !== '' && $fppAudio !== $alsaDev && $fppAudio !== 'default') {
-            $attempts[] = [$sudoPrefix . $ffmpeg . ' -hide_banner -loglevel error -f alsa -i ' . escapeshellarg($fppAudio), 'alsa:fpp:' . $fppAudio];
-        }
-        // Try arecord pipe as last resort
-        if (@shell_exec('which arecord 2>/dev/null')) {
-            $attempts[] = [$sudoPrefix . 'arecord -D plughw:0,0 -f cd -t raw 2>/dev/null | ' . $ffmpeg . ' -hide_banner -loglevel error -f s16le -ar 44100 -ac 2 -i -', 'arecord:plughw0'];
-        }
     }
-    // NOTE: Do NOT add silence fallback here — file sync is preferred over silence.
-    // Silence would show as "playing" but be inaudible, confusing users.
 
     // Append encoding args to each attempt — strip ID3/XING for MSE-friendly raw frames
     $enc = ' -ac ' . $channels . ' -ar ' . $sr . ' -codec:a libmp3lame -b:a ' . escapeshellarg($bitrate) . ' -write_xing 0 -id3v2_version 0 -f mp3 -flush_packets 1 -';
@@ -863,6 +826,97 @@ function llBuildFfmpegCommand($settings, $detection) {
         $cmds[] = [$a[0] . $enc, $a[1]];
     }
     return $cmds;
+}
+
+// ---------------- Playback session cap (4 global streams) ----------------
+// A shared registry in the cache dir enforces the global cap across PHP-FPM
+// workers. Dead processes and silent entries are pruned; each live stream
+// refreshes its heartbeat while it is being served.
+function llStreamSessionLimit() {
+    return 4;
+}
+
+function llStreamSessionRegistryFile() {
+    return llGetCacheDir() . '/ll_stream_sessions.json';
+}
+
+function llPidAlive($pid) {
+    $pid = (int)$pid;
+    if ($pid <= 0) return false;
+    if (is_dir('/proc')) return file_exists('/proc/' . $pid);
+    if (function_exists('posix_kill')) return @posix_kill($pid, 0);
+    return true;
+}
+
+function llWithStreamSessionLock(callable $fn) {
+    $cacheDir = llGetCacheDir();
+    if (!is_dir($cacheDir)) @mkdir($cacheDir, 0775, true);
+    $lockFile = $cacheDir . '/ll_stream_sessions.lock';
+    $fp = @fopen($lockFile, 'c');
+    if ($fp) @flock($fp, LOCK_EX);
+    try {
+        return $fn();
+    } finally {
+        if ($fp) {
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        }
+    }
+}
+
+function llStreamSessionsLoadClean() {
+    $file = llStreamSessionRegistryFile();
+    $data = is_readable($file) ? @json_decode(@file_get_contents($file), true) : [];
+    if (!is_array($data)) $data = [];
+    $now = time();
+    $clean = [];
+    foreach ($data as $id => $entry) {
+        if (!is_array($entry)) continue;
+        $pid = (int)($entry['pid'] ?? 0);
+        $beat = (float)($entry['heartbeat'] ?? ($entry['started'] ?? 0));
+        // Dead process or missing heartbeat for >2 minutes is stale.
+        if ($pid <= 0 || !llPidAlive($pid)) continue;
+        if ($beat > 0 && ($now - $beat) > 120) continue;
+        $clean[(string)$id] = $entry;
+    }
+    return $clean;
+}
+
+function llStreamSessionsWrite(array $sessions) {
+    return llAtomicJsonWrite(llStreamSessionRegistryFile(), $sessions);
+}
+
+function llStreamSessionAcquire($id = null) {
+    if ($id === null || $id === '') {
+        $rand = function_exists('random_bytes') ? bin2hex(random_bytes(6)) : uniqid('', true);
+        $id = 'll-' . getmypid() . '-' . $rand;
+    }
+    return llWithStreamSessionLock(function () use ($id) {
+        $sessions = llStreamSessionsLoadClean();
+        if (count($sessions) >= llStreamSessionLimit()) return null;
+        $sessions[$id] = ['pid' => getmypid(), 'started' => time(), 'heartbeat' => time()];
+        llStreamSessionsWrite($sessions);
+        return $id;
+    });
+}
+
+function llStreamSessionHeartbeat($id) {
+    llWithStreamSessionLock(function () use ($id) {
+        $sessions = llStreamSessionsLoadClean();
+        if (!isset($sessions[$id])) return;
+        $sessions[$id]['heartbeat'] = time();
+        llStreamSessionsWrite($sessions);
+    });
+}
+
+function llStreamSessionRelease($id) {
+    llWithStreamSessionLock(function () use ($id) {
+        $sessions = llStreamSessionsLoadClean();
+        if (isset($sessions[$id])) {
+            unset($sessions[$id]);
+            llStreamSessionsWrite($sessions);
+        }
+    });
 }
 
 // ---------------- Endpoints ----------------
@@ -880,9 +934,8 @@ function getEndpointsfppListenLive() {
     $result[] = ['method' => 'GET',  'endpoint' => 'logs',        'callback' => 'llLogsEndpoint'];
     $result[] = ['method' => 'GET',  'endpoint' => 'sync',        'callback' => 'llSyncEndpoint'];
     $result[] = ['method' => 'GET',  'endpoint' => 'clock',       'callback' => 'llClockEndpoint'];
-    // Read-only update check only. Installation, reinstall, uninstall and fppd
-    // restarts are owned by FPP's Plugin Manager — never expose them over HTTP.
-    $result[] = ['method' => 'GET',  'endpoint' => 'check-updates','callback' => 'llCheckUpdatesEndpoint'];
+    // Updates, installation, reinstall, uninstall and fppd restarts are owned
+    // by FPP's Plugin Manager — never expose them over HTTP.
     return $result;
 }
 
@@ -904,7 +957,7 @@ function llStatusEndpoint() {
     );
     $bgStatus = $hasFppMedia ? null : llGetBackgroundMusicStatus();
     $ahStatus = $hasFppMedia ? null : llGetAfterHoursStatus();
-    $fallback = llGetFallbackMedia($fppStatus);
+    $fallback = llGetDetectedMedia($fppStatus);
     $nowPlaying = null;
     if ($fppStatus) {
         $nowPlaying = [
@@ -934,8 +987,8 @@ function llStatusEndpoint() {
         $activeSource = 'unavailable';
     }
     // Monotonic vs wall split — mirrors PulseMesh PendingInsertMirror epoch discipline
-    $monoMs = LLSyncTiming::monotonicMs();
-    $wallMs = LLSyncTiming::wallClockMs();
+    $monoMs = FPPListenLiveTiming::monotonicMs();
+    $wallMs = FPPListenLiveTiming::wallClockMs();
     // epoch is wall at construction; monotonic alone cannot be converted to wall (CLOCK_MONOTONIC from boot)
     static $epochMs = null;
     if ($epochMs === null) $epochMs = $wallMs;
@@ -954,7 +1007,7 @@ function llStatusEndpoint() {
     } else {
         $announcedAtMs = isset($prev['at']) ? (float)$prev['at'] : $monoMs;
     }
-    $confidence = LLSyncTiming::confidence((float)$monoMs, $announcedAtMs, (bool)$hasMedia);
+    $confidence = FPPListenLiveTiming::confidence((float)$monoMs, $announcedAtMs, (bool)$hasMedia);
 
     return llJson([
         'success' => true,
@@ -985,7 +1038,7 @@ function llDiagnosticsEndpoint() {
     $fppStatus = llGetFppStatus();
     $bgStatus = llGetBackgroundMusicStatus();
     $ahStatus = llGetAfterHoursStatus();
-    $fallback = llGetFallbackMedia($fppStatus);
+    $fallback = llGetDetectedMedia($fppStatus);
     $settings = llLoadSettings();
     $cmds = llBuildFfmpegCommand($settings, $detection);
     return llJson([
@@ -1018,10 +1071,9 @@ function llStreamEndpoint() {
         return llJson(['success' => false, 'error' => 'Listen Live is disabled in plugin settings. Enable it in Content Setup → Listen Live → Config.']);
     }
 
-    // File-sync first (most reliable for staying in sync), live capture as fallback.
-    // Neither PipeWire nor MultiSync may gate the stream: file-sync works
-    // without either, and live capture works on pulse/alsa too. Sync precision
-    // degrades gracefully (exact -> fallback) instead of 503.
+    // Live capture only. PipeWire/Pulse/ALSA availability and MultiSync do not
+    // gate the stream: sync precision degrades from exact to status fallback
+    // instead of returning 503.
     $detection = llDetectAudioSources();
     $ffmpeg = $detection['ffmpeg'];
     if (!$ffmpeg) {
@@ -1030,13 +1082,17 @@ function llStreamEndpoint() {
         llLog('Stream unavailable: ffmpeg not found');
         return llJson(['success' => false, 'error' => 'FFmpeg not found. Install the declared ffmpeg dependency via the FPP Plugin Manager, or apt-get install ffmpeg.']);
     }
-    $preFallback = llGetFallbackMedia();
-    $explicitFileMode = (($settings['source'] ?? 'auto') === 'file');
-    if ($explicitFileMode || ($preFallback && (!empty($preFallback['path']) || !empty($preFallback['streamUrl'])))) {
-        llLog('Stream: file-sync for ' . ($preFallback['type'] ?? 'explicit') . ' - ' . ($preFallback['media'] ?? 'current media'));
-        return llStreamFileSync($explicitFileMode);
+    // Global cap: at most 4 active live playback sessions across all workers.
+    $streamSessionId = llStreamSessionAcquire();
+    if ($streamSessionId === null) {
+        header('HTTP/1.1 503 Service Unavailable');
+        header('Content-Type: application/json');
+        llLog('Stream rejected: active playback session limit reached');
+        return llJson(['success' => false, 'error' => 'Too many active Listen Live streams (limit ' . llStreamSessionLimit() . '). Close another Listen Live tab and try again.']);
     }
-    // No file to sync — fall through to live capture probe below.
+    register_shutdown_function(function () use ($streamSessionId) {
+        llStreamSessionRelease($streamSessionId);
+    });
     // Probe live capture candidates WITHOUT sending headers yet — find first that yields data
     // Use proc_open to capture stderr for detailed logging when probe fails
     $cmds = llBuildFfmpegCommand($settings, $detection);
@@ -1137,14 +1193,19 @@ function llStreamEndpoint() {
         $label = $probeResult['label'];
         $buffer = $probeResult['buffer'];
 
-        llLog('Stream started from ' . ($_SERVER['REMOTE_ADDR'] ?? 'unknown') . ' source=' . $label . ' (live capture)');
+        llLog('Stream started source=' . $label . ' (live capture)');
 
         stream_set_blocking($handle, true);
         echo $buffer;
         flush();
         $lastFlush = microtime(true);
+        $lastHeartbeat = $lastFlush;
         $bytesSent = strlen($buffer);
         while (!feof($handle) && connection_status() === CONNECTION_NORMAL) {
+            if (microtime(true) - $lastHeartbeat > 5.0) {
+                llStreamSessionHeartbeat($streamSessionId);
+                $lastHeartbeat = microtime(true);
+            }
             $chunk = fread($handle, 8192);
             if ($chunk === false) break;
             if ($chunk !== '') {
@@ -1199,251 +1260,18 @@ function llStreamEndpoint() {
         }
     }
 
-    // Live capture failed for all candidates — file-sync was already tried
-    // above (or no file was playing), so nothing is streamable right now.
-    llLog('Stream live capture failed for all candidates — no file to sync and no live source, stream unavailable');
+    // Live capture failed for all candidates — nothing is streamable right now.
+    llLog('Stream live capture failed for all candidates — no live source, stream unavailable');
     header('HTTP/1.1 503 Service Unavailable');
     header('Content-Type: application/json');
     $hint = 'Live capture failed. Tried: ' . implode(', ', array_map(fn($c)=>$c[1], $cmds));
     if (empty($cmds)) {
-        $hint = "Source mode '" . ($settings['source'] ?? 'auto') . "' produced no capture candidates and no file is playing.";
+        $hint = "Source mode '" . ($settings['source'] ?? 'auto') . "' produced no capture candidates. Automatic mode captures monitors/loopbacks only.";
     }
     if (!$detection['pipewire'] && !$detection['pulse'] && !$detection['alsa']) {
         $hint .= ' — no capture devices detected. Ensure PipeWire/Pulse is running and FPP audio is configured.';
     }
-    // File-sync (tried first) and live capture (tried above) both unavailable.
-    return llJson(['success' => false, 'error' => 'Stream unavailable — no media file playing and live capture failed.', 'details' => $hint, 'hint' => 'Start a playlist or background music, or check Diagnostics tab for capture devices.']);
-}
-
-function llStreamFileSync($isExplicitFileMode) {
-    // Try to find a local media file to stream (FPP, BackgroundMusic, AfterHours)
-    // Returns never — either streams and exits, or sends JSON error and exits
-
-    // Ensure headers not yet sent as audio — we will decide type below
-    // Clean buffers before choosing
-    while (ob_get_level() > 0) { @ob_end_clean(); }
-
-    $fallback = llGetFallbackMedia();
-    // Use fallback's elapsed (which for FPP is seconds_elapsed, for background is trackElapsed)
-    // This ensures sync with whatever source is active, including multisync-aware FPP timing
-    $elapsed = (float)($fallback['elapsed'] ?? 0);
-    // For FPP type, double-check multisync-aware elapsed from fresh status (fallback may be stale)
-    if ($fallback && $fallback['type'] === 'fpp') {
-        $fresh = llGetFppStatus(0);
-        if ($fresh && isset($fresh['seconds_elapsed'])) {
-            $elapsed = (float)$fresh['seconds_elapsed'];
-            // Multisync-aware elapsed from the same fresh status (no extra HTTP)
-            $msElapsed = llGetMultisyncElapsed($fresh);
-            if ($msElapsed !== null) $elapsed = $msElapsed;
-        }
-    }
-
-    // Handle internet stream (after-hours or background stream) — proxy it
-    if ($fallback && in_array($fallback['type'], ['afterhours','background']) && !empty($fallback['streamUrl'])) {
-        $streamUrl = $fallback['streamUrl'];
-        llLog('Stream file sync: proxying ' . $fallback['type'] . ' stream ' . $streamUrl);
-        // Proxy the remote stream via ffmpeg transcoding to mp3 for browser compat
-        $ffmpeg = llFindFfmpeg();
-        if (llDetectAudioSources()['ffmpeg']) {
-            header('Content-Type: audio/mpeg');
-            header('Cache-Control: no-cache, no-store, must-revalidate');
-            header('Pragma: no-cache');
-            header('Expires: 0');
-            // Same-origin only: the raw stream must not be readable by arbitrary sites.
-            set_time_limit(0);
-            ignore_user_abort(true);
-            @ini_set('zlib.output_compression', '0');
-            ob_implicit_flush(1);
-            $cmd = escapeshellarg($ffmpeg) . ' -hide_banner -loglevel error -i ' . escapeshellarg($streamUrl) . ' -codec:a libmp3lame -b:a 128k -write_xing 0 -id3v2_version 0 -f mp3 -flush_packets 1 -';
-            $handle = @popen($cmd . ' 2>/dev/null', 'r');
-            if ($handle) {
-                while (!feof($handle) && connection_status() === CONNECTION_NORMAL) {
-                    $chunk = fread($handle, 8192);
-                    if ($chunk !== false && $chunk !== '') { echo $chunk; flush(); }
-                    if (connection_aborted()) break;
-                    if ($chunk === '' || $chunk === false) usleep(20000);
-                }
-                pclose($handle);
-                llLog('Stream after-hours proxy ended');
-                exit;
-            }
-        }
-        // Fallback: redirect to stream URL directly
-        header('Location: ' . $streamUrl, true, 302);
-        exit;
-    }
-
-    // For local file (FPP or BackgroundMusic), stream the file
-    $path = $fallback['path'] ?? null;
-    $media = $fallback['media'] ?? null;
-    $type = $fallback['type'] ?? 'fpp';
-
-    if ($path && file_exists($path)) {
-        llLog('Stream file sync: streaming ' . $type . ' file ' . $path . ' elapsed=' . $elapsed);
-        // Use ffmpeg to seek and transcode for accurate sync, fallback to raw read
-        $ffmpeg = llFindFfmpeg();
-        $hasFfmpeg = llDetectAudioSources()['ffmpeg'];
-        if ($hasFfmpeg && $elapsed > 1) {
-            header('Content-Type: audio/mpeg');
-            header('Cache-Control: no-cache, no-store, must-revalidate');
-            header('Pragma: no-cache');
-            header('Expires: 0');
-            // Same-origin only: the raw stream must not be readable by arbitrary sites.
-            set_time_limit(0);
-            ignore_user_abort(true);
-            @ini_set('zlib.output_compression', '0');
-            ob_implicit_flush(1);
-            $seekPos = LLSyncTiming::seekPosition($elapsed, LLSyncTiming::SEEK_LATENCY_S);
-            // For gapless, stream only remaining duration (duration - elapsed) if known, else stream to EOF
-            $duration = 0;
-            if (isset($fallback['bgStatus']['trackDuration']) && is_numeric($fallback['bgStatus']['trackDuration'])) $duration = (float)$fallback['bgStatus']['trackDuration'];
-            elseif (isset($fallback['bgStatus']['duration']) && is_numeric($fallback['bgStatus']['duration'])) $duration = (float)$fallback['bgStatus']['duration'];
-            $remaining = $duration > 0 ? max(0, $duration - $elapsed) : 0;
-            // -t is an OUTPUT option: place it after -i. Before -i it limits the
-            // input read and can cut the tail. Count from seekPos (elapsed - latency),
-            // so cover remaining + latency.
-            $durationArg = $remaining > 0 ? ' -t ' . escapeshellarg((string)($remaining + LLSyncTiming::SEEK_LATENCY_S + 0.5)) : '';
-            $cmd = escapeshellarg($ffmpeg) . ' -hide_banner -loglevel error -ss ' . escapeshellarg((string)$seekPos) . ' -i ' . escapeshellarg($path) . $durationArg . ' -codec:a libmp3lame -b:a 128k -write_xing 0 -id3v2_version 0 -f mp3 -flush_packets 1 -';
-            $handle = @popen($cmd . ' 2>/dev/null', 'r');
-            if ($handle) {
-                while (!feof($handle) && connection_status() === CONNECTION_NORMAL) {
-                    $chunk = fread($handle, 8192);
-                    if ($chunk !== false && $chunk !== '') { echo $chunk; flush(); }
-                    if (connection_aborted()) break;
-                    if ($chunk === '' || $chunk === false) usleep(15000);
-                }
-                pclose($handle);
-                llLog('Stream file sync transcoded ended: ' . $path);
-                // Seamless: if still connected and track changed, continue with next file without closing
-                if (connection_status() === CONNECTION_NORMAL && !connection_aborted()) {
-                    // Wait briefly for next track status to settle (crossfade)
-                    usleep(300000);
-                    $nextFallback = llGetFallbackMedia();
-                    if ($nextFallback && $nextFallback['path'] && $nextFallback['path'] !== $path && file_exists($nextFallback['path'])) {
-                        $path = $nextFallback['path'];
-                        $elapsed = (float)($nextFallback['elapsed'] ?? 0);
-                        llLog('Stream file sync seamless to next track: ' . $path . ' elapsed=' . $elapsed);
-                        $seekPos = LLSyncTiming::seekPosition($elapsed, LLSyncTiming::SEEK_LATENCY_SEAMLESS_S);
-                        $cmd2 = escapeshellarg($ffmpeg) . ' -hide_banner -loglevel error -ss ' . escapeshellarg((string)$seekPos) . ' -i ' . escapeshellarg($path) . ' -codec:a libmp3lame -b:a 128k -write_xing 0 -id3v2_version 0 -f mp3 -flush_packets 1 -';
-                        $handle2 = @popen($cmd2 . ' 2>/dev/null', 'r');
-                        if ($handle2) {
-                            while (!feof($handle2) && connection_status() === CONNECTION_NORMAL) {
-                                $chunk2 = fread($handle2, 8192);
-                                if ($chunk2 !== false && $chunk2 !== '') { echo $chunk2; flush(); usleep(5000); }
-                                if (connection_aborted()) break;
-                                if ($chunk2 === '' || $chunk2 === false) usleep(15000);
-                            }
-                            pclose($handle2);
-                            llLog('Stream file sync next track ended: ' . $path);
-                        }
-                    }
-                }
-                exit;
-            }
-        }
-        // Raw file fallback with byte-offset approximation (for mp3)
-        $finfo = finfo_open(FILEINFO_MIME_TYPE);
-        $mime = $finfo ? finfo_file($finfo, $path) : 'audio/mpeg';
-        if ($finfo) finfo_close($finfo);
-        $ext = strtolower(pathinfo($path, PATHINFO_EXTENSION));
-        $mimeMap = ['mp3'=>'audio/mpeg','ogg'=>'audio/ogg','wav'=>'audio/wav','flac'=>'audio/flac','m4a'=>'audio/mp4','aac'=>'audio/aac'];
-        if (isset($mimeMap[$ext])) $mime = $mimeMap[$ext];
-        // For mp3, try byte offset seek (less accurate, fallback) — via Timing helper
-        if ($ext === 'mp3' && $elapsed > 1) {
-            $offset = LLSyncTiming::byteOffset($elapsed, LLSyncTiming::SEEK_LATENCY_S, LLSyncTiming::BYTES_PER_SEC_128K);
-            $size = filesize($path);
-            if ($offset < $size) {
-                header('Content-Type: audio/mpeg');
-                header('Cache-Control: no-cache, no-store, must-revalidate');
-                // Same-origin only: the raw stream must not be readable by arbitrary sites.
-                $fp = @fopen($path, 'rb');
-                if ($fp) {
-                    @fseek($fp, $offset);
-                    set_time_limit(0);
-                    ignore_user_abort(true);
-                    @ini_set('zlib.output_compression', '0');
-                    ob_implicit_flush(1);
-                    while (!feof($fp) && connection_status() === CONNECTION_NORMAL) {
-                        $data = fread($fp, 8192);
-                        if ($data === false) break;
-                        echo $data;
-                        flush();
-                        usleep(30000);
-                        if (connection_aborted()) break;
-                    }
-                    fclose($fp);
-                    llLog('Stream file sync raw ended (seek): ' . $path);
-                    exit;
-                }
-            }
-        }
-        // No seek or non-mp3: just send file
-        header('Content-Type: ' . $mime);
-        header('Cache-Control: no-cache, no-store, must-revalidate');
-        // Same-origin only: the raw stream must not be readable by arbitrary sites.
-        // Support range
-        if (isset($_SERVER['HTTP_RANGE'])) {
-            $size = filesize($path);
-            if (preg_match('/bytes=(\d+)-(\d*)/', $_SERVER['HTTP_RANGE'], $m)) {
-                $start = (int)$m[1];
-                $end = $m[2] !== '' ? (int)$m[2] : $size - 1;
-                if ($start < $size && $end < $size) {
-                    header('HTTP/1.1 206 Partial Content');
-                    header("Content-Range: bytes $start-$end/$size");
-                    header('Content-Length: ' . ($end - $start + 1));
-                    $fp = @fopen($path, 'rb');
-                    if (!$fp) {
-                        header('HTTP/1.1 500 Internal Server Error');
-                        return llJson(['success' => false, 'error' => 'Could not open media file']);
-                    }
-                    fseek($fp, $start);
-                    $remaining = $end - $start + 1;
-                    while ($remaining > 0 && !feof($fp) && connection_status() === CONNECTION_NORMAL) {
-                        $chunk = fread($fp, min(8192, $remaining));
-                        if ($chunk === false) break;
-                        echo $chunk;
-                        flush();
-                        $remaining -= strlen($chunk);
-                    }
-                    fclose($fp);
-                    exit;
-                }
-            }
-        } else {
-            header('Content-Length: ' . filesize($path));
-        }
-        header('Accept-Ranges: bytes');
-        readfile($path);
-        llLog('Stream file sync readfile ended: ' . $path);
-        exit;
-    }
-
-    // No file found — check why and give helpful JSON error
-    $reason = 'No audio is currently playing';
-    $details = [];
-    if ($fppStatus) {
-        $statusName = $fppStatus['status_name'] ?? $fppStatus['status'] ?? 'idle';
-        if (strtolower($statusName) === 'idle' || $fppStatus['current_song'] === null) {
-            $reason = 'FPP is idle and no background music is active';
-            $bg = llGetBackgroundMusicStatus();
-            $ah = llGetAfterHoursStatus();
-            if ($bg) $details[] = 'BackgroundMusic plugin responded but no track found';
-            if ($ah) $details[] = 'AfterHours plugin responded but no stream active';
-            if (!$bg && !$ah) $details[] = 'No background plugins detected — is BackgroundMusic or AfterHours installed and playing?';
-        }
-    } else {
-        $reason = 'FPPD not reachable and no fallback media found';
-    }
-    if ($fallback && empty($fallback['path'])) {
-        $reason = 'Found fallback media "' . ($fallback['media'] ?? 'unknown') . '" (' . $fallback['type'] . ') but file not found at ' . ($fallback['path'] ?? 'null');
-    }
-    if ($isExplicitFileMode) {
-        $reason .= ' (file mode requested)';
-    }
-    llLog('Stream file sync failed: ' . $reason . ' details: ' . implode('; ', $details));
-    header('HTTP/1.1 503 Service Unavailable');
-    header('Content-Type: application/json');
-    return llJson(['success' => false, 'error' => $reason, 'details' => $details, 'hint' => 'Start a playlist, or start background music via BackgroundMusic/AfterHours plugin, then try again. Check Diagnostics and Logs tabs.']);
+    return llJson(['success' => false, 'error' => 'Stream unavailable — live capture failed.', 'details' => $hint, 'hint' => 'Start a playlist or background music, or check Diagnostics tab for capture devices.']);
 }
 
 function llMediaStreamEndpoint() {
@@ -1587,7 +1415,7 @@ function llSaveEndpoint() {
     }
     // Validate
     $clean['enabled'] = !empty($clean['enabled']) ? 1 : 0;
-    $validSources = ['auto','pulse','alsa','file'];
+    $validSources = ['auto','pulse','alsa'];
     if (!in_array($clean['source'], $validSources)) $clean['source'] = 'auto';
     $validBitrates = ['64k','96k','128k','160k','192k','256k','320k'];
     if (!in_array($clean['bitrate'], $validBitrates)) $clean['bitrate'] = '128k';
@@ -1615,7 +1443,7 @@ function llTestEndpoint() {
     $fppStatus = llGetFppStatus();
     $bgStatus = llGetBackgroundMusicStatus();
     $ahStatus = llGetAfterHoursStatus();
-    $fallback = llGetFallbackMedia();
+    $fallback = llGetDetectedMedia();
     $results[] = ['check' => 'FPPD reachable', 'ok' => $fppStatus ? 1 : 0];
     if ($fppStatus) {
         $media = $fppStatus['current_song'] ?? $fppStatus['current_sequence'] ?? 'none';
@@ -1624,29 +1452,65 @@ function llTestEndpoint() {
     $results[] = ['check' => 'BackgroundMusic plugin', 'ok' => $bgStatus ? 1 : 0, 'detail' => $bgStatus ? json_encode(array_slice($bgStatus,0,2)) : 'not installed / not responding'];
     $results[] = ['check' => 'AfterHours plugin', 'ok' => $ahStatus ? 1 : 0, 'detail' => $ahStatus ? 'responding' : 'not installed / not responding'];
     if ($fallback) {
-        $results[] = ['check' => 'Fallback media (' . $fallback['type'] . ')', 'ok' => !empty($fallback['path']) || !empty($fallback['streamUrl']) ? 1 : 0, 'detail' => $fallback['media'] . (empty($fallback['path']) && empty($fallback['streamUrl']) ? ' (file not found)' : '')];
+        $results[] = ['check' => 'Detected media (' . $fallback['type'] . ', display only)', 'ok' => !empty($fallback['path']) || !empty($fallback['streamUrl']) ? 1 : 0, 'detail' => $fallback['media'] . (empty($fallback['path']) && empty($fallback['streamUrl']) ? ' (file not found)' : '')];
     } else {
-        $results[] = ['check' => 'Fallback media', 'ok' => 0, 'detail' => 'No FPP/background/after-hours media found'];
+        $results[] = ['check' => 'Detected media (display only)', 'ok' => 0, 'detail' => 'No FPP/background/after-hours media found'];
     }
-    // Try a 1-second ffmpeg probe for the chosen source
+    // Probe the chosen capture source in memory (pipes only, no temp files),
+    // low priority and with a single ~3s total deadline across all candidates.
     if ($detection['ffmpeg']) {
         $cmds = llBuildFfmpegCommand($settings, $detection);
         $probeOk = false;
-        $probeFile = llGetPlugindataDir() . '/capture-probe.bin';
-        foreach (array_slice($cmds, 0, 2) as $pair) {
+        $deadline = microtime(true) + 3.0;
+        foreach ($cmds as $pair) {
+            if (microtime(true) >= $deadline) break;
             [$cmd] = $pair;
-            // Write MP3 bytes to a file inside plugindata and inspect the actual
-            // bytes. Merging stderr into stdout made error text look like audio.
-            @shell_exec('timeout 2 /bin/sh -c ' . escapeshellarg($cmd) . ' > ' . escapeshellarg($probeFile) . ' 2>/dev/null');
-            $bytes = @file_get_contents($probeFile);
-            if (is_string($bytes) && strlen($bytes) > 512) {
-                $first = ord($bytes[0]);
-                $hasFrameSync = ($first === 0xFF && (ord($bytes[1]) & 0xE0) === 0xE0);
-                if ($hasFrameSync || substr($bytes, 0, 3) === 'ID3') $probeOk = true;
+            $wrapped = 'setsid nice -n 19 /bin/sh -c ' . escapeshellarg($cmd);
+            $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+            $proc = @proc_open($wrapped, $descriptors, $pipes);
+            if (!is_resource($proc)) continue;
+            fclose($pipes[0]);
+            stream_set_blocking($pipes[1], false);
+            stream_set_blocking($pipes[2], false);
+            $st = @proc_get_status($proc);
+            $pid = (int)($st['pid'] ?? 0);
+            $buffer = '';
+            while (microtime(true) < $deadline) {
+                $left = $deadline - microtime(true);
+                if ($left <= 0) break;
+                $read = [$pipes[1], $pipes[2]];
+                $write = null;
+                $except = null;
+                $usec = (int)(min(0.1, $left) * 1000000);
+                $ready = @stream_select($read, $write, $except, 0, $usec);
+                if ($ready === false) break;
+                if ($ready === 0) {
+                    $st = @proc_get_status($proc);
+                    if (!$st['running'] && feof($pipes[1])) break;
+                    continue;
+                }
+                foreach ($read as $r) {
+                    $chunk = @fread($r, 8192);
+                    if ($r !== $pipes[1] || $chunk === false || $chunk === '') continue;
+                    $buffer .= $chunk;
+                    if (strlen($buffer) > 512) {
+                        $first = ord($buffer[0]);
+                        $hasFrameSync = ($first === 0xFF && (ord($buffer[1]) & 0xE0) === 0xE0);
+                        if ($hasFrameSync || substr($buffer, 0, 3) === 'ID3') { $probeOk = true; break 2; }
+                    }
+                }
             }
+            // Tear down the whole process group so no ffmpeg shell survivors
+            // remain after the probe deadline.
+            if ($pid > 0 && function_exists('posix_kill')) @posix_kill(-$pid, 9);
+            $st = @proc_get_status($proc);
+            if (is_array($st) && !empty($st['running'])) @proc_terminate($proc, 9);
+            @fclose($pipes[1]);
+            @fclose($pipes[2]);
+            @proc_close($proc);
+            if ($probeOk) break;
         }
-        @unlink($probeFile);
-        $results[] = ['check' => 'Audio capture probe (1s)', 'ok' => $probeOk ? 1 : 0, 'detail' => $probeOk ? 'Got audio data' : 'No audio frames captured - check source selection'];
+        $results[] = ['check' => 'Audio capture probe (3s)', 'ok' => $probeOk ? 1 : 0, 'detail' => $probeOk ? 'Got audio data' : 'No audio frames captured - check source selection'];
     }
     $allOk = true;
     foreach ($results as $r) if (!$r['ok']) $allOk = false;
@@ -1654,7 +1518,7 @@ function llTestEndpoint() {
 }
 
 function llIconEndpoint() {
-    $iconFile = LL_PLUGIN_DIR . '/icon.png';
+    $iconFile = FPP_LISTENLIVE_PLUGIN_DIR . '/icon.png';
     if (!file_exists($iconFile)) {
         header('HTTP/1.0 404 Not Found');
         return llJson(['error' => 'Icon not found']);
@@ -1715,13 +1579,13 @@ function llFppSyncFallback($fppStatus = null) {
     }
     if ($fppStatus === null) $fppStatus = llGetFppStatus();
     $t0 = $now;
-    $fallback = llGetFallbackMedia($fppStatus);
-    $elapsed = LLSyncTiming::elapsedFromStatus($fppStatus, null, $fallback);
+    $fallback = llGetDetectedMedia($fppStatus);
+    $elapsed = FPPListenLiveTiming::elapsedFromStatus($fppStatus, null, $fallback);
     // fppd exposes sub-second precision when it provides milliseconds_elapsed.
     // Do not leave the player quantised to whole seconds in fallback mode.
     $msElapsed = llGetMultisyncElapsed($fppStatus);
     if ($msElapsed !== null && $msElapsed >= 0) $elapsed = $msElapsed;
-    $dur = LLSyncTiming::durationFromStatus($fppStatus, null, $fallback);
+    $dur = FPPListenLiveTiming::durationFromStatus($fppStatus, null, $fallback);
     $media = $fallback['media'] ?? $fppStatus['current_song'] ?? $fppStatus['current_sequence'] ?? '';
     if (!is_string($media)) $media = '';
     // The samples were taken between $t0 and now; their effective time is the
@@ -1843,7 +1707,7 @@ function llGateClockReset(array $t, array $sync, $ageSeconds) {
     return ($mediaOk && $agree) || $ageSeconds > 10.0;
 }
 
-// Attach fppd transport state to a native/file sync payload, map a sequence
+// Attach fppd transport state to a native sync payload, map a sequence
 // clock to the audio file FPP is actually playing, and fill duration.
 function llApplyTransportToSync(array $sync, $fppStatus, $nowWall) {
     $t = llSyncTransport($fppStatus, $sync);
@@ -1851,7 +1715,7 @@ function llApplyTransportToSync(array $sync, $fppStatus, $nowWall) {
 
     // A sequence reports the master clock but is not an audio file. Fetch the
     // current_song audio for chunks; if the sequence has no audio, go idle
-    // instead of trying to decode the .fseq (which forced a stream fallback).
+    // instead of trying to decode the .fseq.
     if (($sync['file_type'] ?? '') === 'sequence') {
         if ($song !== '') {
             $sync['sync_media'] = $sync['media'] ?? '';
@@ -1973,9 +1837,8 @@ function llFinishSync(array $raw, $fppStatus, $nowWall, $source) {
 }
 
 function llSyncEndpoint() {
-    // Never 503 here: sync precision degrades (c++ -> file -> status poll)
+    // Never 503 here: sync precision degrades (native c++ -> status poll)
     // instead of failing. JS polls this while playing; a 503 breaks exact sync.
-    $syncFile = llGetPlugindataDir() . '/ll_sync.json';
 
     // 1) Native plugin API via Apache proxy — cheapest and most precise. Do
     //    not touch the heavy fallback path until we know it is unavailable.
@@ -1997,22 +1860,15 @@ function llSyncEndpoint() {
     $freshTransportStatus = llConsumeFreshTransportStatus();
     $fppStatus = llGetFppStatus($freshTransportStatus ? 0 : 500);
 
-    // 3) File written by the C++ plugin (plugindata only — never /tmp).
-    $fileSync = null;
-    if (!is_array($cppSync) && is_readable($syncFile)) {
-        $j = @json_decode(@file_get_contents($syncFile), true);
-        if (is_array($j) && array_key_exists('media', $j)) $fileSync = $j;
-    }
-
-    // 4) Heavy status fallback only when neither native nor file has a clock.
+    // 3) Status fallback only when the native clock is unavailable.
     $fallback = null;
-    if (!is_array($cppSync) && !is_array($fileSync)) {
+    if (!is_array($cppSync)) {
         $fallback = llFppSyncFallback($fppStatus);
     }
 
     // Capture the response time AFTER all polling so extrapolation is exact.
-    $nowMono = LLSyncTiming::monotonicMs();
-    $nowWall = LLSyncTiming::wallClockMs();
+    $nowMono = FPPListenLiveTiming::monotonicMs();
+    $nowWall = FPPListenLiveTiming::wallClockMs();
 
     if (is_array($cppSync)) {
         // C++ wall_ms and PHP wall clocks are the same clock on the same host,
@@ -2021,19 +1877,6 @@ function llSyncEndpoint() {
             ? (float)$cppSync['wall_ms'] : (float)$nowWall;
         $cppSync['native_wall_ms'] = $cppSync['snapshot_wall_ms'];
         return llFinishSync($cppSync, $fppStatus, $nowWall, 'c++');
-    }
-
-    if (is_array($fileSync)) {
-        $j = $fileSync;
-        if (isset($j['wall_ms'], $j['seconds']) && is_numeric($j['wall_ms']) && is_numeric($j['seconds']) && $j['seconds'] >= 0) {
-            $age = ($nowWall - (float)$j['wall_ms']) / 1000.0;
-            if ($age >= 0 && $age < 2.0) {
-                $j['extrapolated_seconds'] = (float)$j['seconds'] + $age;
-                $j['extrapolated'] = true;
-            }
-        }
-        $j['snapshot_wall_ms'] = $nowWall;
-        return llFinishSync($j, $fppStatus, $nowWall, 'file');
     }
 
     // Final fallback: status poll — not frame-exact, but sub-second where fppd
@@ -2057,8 +1900,8 @@ function llSyncEndpoint() {
 
 function llClockEndpoint() {
     // Never 503: clock is always answerable from PHP time.
-    $nowMono = LLSyncTiming::monotonicMs();
-    $nowWall = LLSyncTiming::wallClockMs();
+    $nowMono = FPPListenLiveTiming::monotonicMs();
+    $nowWall = FPPListenLiveTiming::wallClockMs();
     // Try C++ clock via Apache proxy — stable surface (§3.3)
     if (function_exists('curl_init')) {
         $ch = curl_init('http://localhost/api/plugin-apis/ListenLive/clock');
@@ -2077,19 +1920,6 @@ function llClockEndpoint() {
         'epoch_ms' => $nowWall - $nowMono,
         'source' => 'php',
     ]);
-}
-
-function llCheckUpdatesEndpoint() {
-    $pluginDir = LL_PLUGIN_DIR;
-    $localSha = trim(@shell_exec('git -C ' . escapeshellarg($pluginDir) . ' rev-parse HEAD 2>/dev/null') ?? '');
-    $remoteRef = trim(@shell_exec('git -C ' . escapeshellarg($pluginDir) . ' ls-remote origin main 2>/dev/null') ?? '');
-    $remoteSha = '';
-    if (!empty($remoteRef)) {
-        $parts = preg_split('/\s+/', $remoteRef);
-        $remoteSha = $parts[0] ?? '';
-    }
-    $updateAvailable = !empty($localSha) && !empty($remoteSha) && $localSha !== $remoteSha;
-    return llJson(['updateAvailable' => $updateAvailable, 'localSha' => !empty($localSha) ? substr($localSha,0,7) : 'unknown', 'remoteSha' => !empty($remoteSha) ? substr($remoteSha,0,7) : 'unknown']);
 }
 
 // Helpers that do NOT collide with FPP's reserved names (PluginApiFunctionConflicts scans for `function json`/`function param`)

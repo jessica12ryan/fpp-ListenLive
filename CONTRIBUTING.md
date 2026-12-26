@@ -55,7 +55,7 @@ The native component (`libfpp-ListenLive.so`) builds with `make` against FPP's h
 
 - Keep changes focused; one feature/fix per PR.
 - Match existing code style (PHP: 4-space indents, `//` comments concise, headers with author block).
-- Test on FPP 8.x–11.x if possible; at minimum verify the JSON endpoints via `curl` on a supported FPP host.
+- Test on FPP 10.x if possible; at minimum verify the JSON endpoints via `curl` on a supported FPP 10 host.
 - Update the docs you own (README, help fragments, about, API docs) when behavior changes.
 
 ## Reporting Issues

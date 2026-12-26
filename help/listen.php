@@ -25,7 +25,7 @@ When FPP finishes and no background music is playing, the player stops cleanly; 
 
 <h4>Status Grid (read-only info)</h4>
 <ul>
-    <li><b>Source</b> — Configured fallback capture source (<code>auto</code>, <code>pulse</code>, <code>alsa</code>, <code>file</code>); it does not affect exact Web Audio playback.</li>
+    <li><b>Source</b> — Configured live-capture source (<code>auto</code>, <code>pulse</code>, <code>alsa</code>); it does not affect exact Web Audio playback. Auto uses monitors/loopbacks only; explicit PulseAudio/ALSA may target a physical input.</li>
     <li><b>Bitrate</b> — Encoding setting (<code>128k / 44100 Hz / Stereo</code>, etc.) from Config.</li>
     <li><b>Elapsed</b> — Playback position from FPP status.</li>
     <li><b>Playlist / Sequence</b> — Current playlist and sequence names from FPP status.</li>

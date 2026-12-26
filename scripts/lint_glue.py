@@ -21,6 +21,7 @@ API = ROOT / "api.php"
 LISTEN = ROOT / "listen.php"
 TIMING = ROOT / "src" / "Timing.php"
 CPP = ROOT / "src" / "FPPListenLiveSync.cpp"
+PLUGIN_INFO = ROOT / "pluginInfo.json"
 
 failures = []
 
@@ -45,40 +46,42 @@ else:
     if req_pos > first_fn:
         fail("api.php requires Timing.php AFTER first function — early require needed so helper is available to all endpoints")
 
-# 2. llStreamFileSync computes seek via helper, not hardcoded max(0,elapsed-1.3)
-if "LLSyncTiming::seekPosition" not in api:
-    fail("api.php never calls LLSyncTiming::seekPosition — seek math bypasses helper")
-if re.search(r"max\s*\(\s*0\s*,\s*\$elapsed\s*-\s*1\.3\s*\)", api):
-    fail("api.php still contains hardcoded max(0, $elapsed - 1.3) — should use LLSyncTiming::seekPosition")
-if "LLSyncTiming::byteOffset" not in api:
-    fail("api.php never calls LLSyncTiming::byteOffset — byte-offset fallback not wired through helper")
+# 2. Plugin-global timing helper uses the FPP-prefixed symbols; removed
+#    file-sync seek helpers must not return.
+if "FPPListenLiveTiming::confidence" not in api:
+    fail("api.php never calls FPPListenLiveTiming::confidence — confidence not computed via helper")
+if "FPPListenLiveTiming::monotonicMs" not in api:
+    fail("api.php never calls FPPListenLiveTiming::monotonicMs — server not using monotonic clock")
+if "FPPListenLiveTiming::wallClockMs" not in api:
+    fail("api.php never calls FPPListenLiveTiming::wallClockMs — server wall clock split missing")
+for removed in ("seekPosition", "byteOffset", "ffmpegSeekArgs", "LLSyncTiming"):
+    if removed in api or removed in timing:
+        fail("removed file-sync timing symbol '%s' is still present in api.php or Timing.php" % removed)
+for removed in ("llUISettings", "ll_tab_active"):
+    for path in sorted(ROOT.glob("*.php")) + sorted(ROOT.glob("*.inc")):
+        if removed in read(path):
+            fail("old plugin-global symbol '%s' still present in %s" % (removed, path.name))
+for old_const in ("LL_PLUGIN_DIR", "LL_PLUGIN_NAME", "LL_SETTINGS_FILE"):
+    if re.search(r"\b%s\b" % old_const, api):
+        fail("legacy plugin constant '%s' is still present in api.php" % old_const)
 
 # 3. llStatusEndpoint exposes monotonic timing split (deadline-at-read)
 if "monotonic_ms" not in api or "wall_ms" not in api or "epoch_ms" not in api:
     fail("api.php llStatusEndpoint does not expose monotonic_ms/wall_ms/epoch_ms — monotonic vs wall split missing")
 if "timing" not in api or "confidence" not in api:
     fail("api.php does not expose timing.confidence — server-side settle window not exported")
-if "LLSyncTiming::confidence" not in api:
-    fail("api.php never calls LLSyncTiming::confidence — confidence not computed via helper")
-if "LLSyncTiming::monotonicMs" not in api:
-    fail("api.php never calls LLSyncTiming::monotonicMs — server not using monotonic clock")
 
 # 4. listen.php defines llClock.monotonic before llPlayer and uses performance.now
 if "llClock" not in listen or "monotonicMs" not in listen:
     fail("listen.php does not define llClock.monotonicMs — monotonic vs wall split missing on client")
 if "performance.now" not in listen:
     fail("listen.php does not use performance.now — should use monotonic clock, not Date.now")
-# llClock must appear before llPlayer so init can use it. Guard both lookups:
-# str.find() returns -1 for a missing string, which made the old comparison
-# report a false positive whenever "var llPlayer" was absent.
 clock_pos = listen.find("llClock")
 player_pos = listen.find("var llPlayer")
 if clock_pos >= 0 and player_pos >= 0 and clock_pos > player_pos:
     fail("listen.php defines llClock AFTER llPlayer — must be before so playing handler can use llClock.monotonicMs()")
-# playing handler must use monotonic, not Date.now
 if re.search(r"streamStartTime\s*=\s*Date\.now\(\)", listen):
     fail("listen.php still assigns streamStartTime = Date.now() — should be llClock.monotonicMs()")
-# MSE removed — native + Exact is the path (CSP blocks blob:)
 if "llMSE" in listen or "MSE gapless" in listen:
     fail("listen.php still contains MSE prototype — should be removed, native gapless + Exact is the path")
 
@@ -87,8 +90,6 @@ if "lastElapsedHalf" not in listen or "curHalf" not in listen:
     fail("listen.php does not implement half-second dedup (lastElapsedHalf/curHalf) — should mirror PulseMesh curTS*2")
 if "* 2" not in listen or "Math.floor" not in listen:
     fail("listen.php dedup does not use *2 half-second quantization (needs both * 2 and Math.floor)")
-# /status is display-only and polls at 1 Hz. The exact clock polls /sync at
-# 4 Hz independently; a 2 Hz /status poll duplicated all the heavy fppd work.
 if "setInterval(llPlayer.refreshStatus, 2000)" in listen:
     fail("listen.php still polls at 2000ms")
 if "setInterval(llPlayer.refreshStatus, 500)" in listen:
@@ -108,19 +109,18 @@ if "Stream probe no data" not in api or "errCount" not in api:
 
 # 7b. Promise callbacks are unbound: `this` inside them is window/undefined,
 #     not llExactAudio. The block slicer must be a method called on `self`.
-import re as _re
 _in_then = False
 for _ln in listen.splitlines():
     if '.then(function' in _ln:
         _in_then = True
-    if _in_then and _re.search(r'\bthis\.', _ln):
+    if _in_then and re.search(r'\bthis\.', _ln):
         fail("listen.php uses `this.` inside a .then(function) callback — use the captured `self`/method instead")
     if _in_then and '})' in _ln:
         _in_then = False
 
 # 7c. A hard resync happens inside fill()'s correct() guard, so it must
 # schedule a refill itself or the engine deadlocks with an empty queue.
-_hr = _re.search(r'hardResync: function.*?\n    \},', listen, _re.S)
+_hr = re.search(r'hardResync: function.*?\n    \},', listen, re.S)
 if not _hr or '.fill()' not in _hr.group(0):
     fail("listen.php hardResync() must call fill() to consume needPrime after a drift resync")
 
@@ -128,19 +128,16 @@ if not _hr or '.fill()' not in _hr.group(0):
 if listen.count('nativeIsBridge()') < 6:
     fail("listen.php native event handlers must guard with nativeIsBridge() so bridge events cannot reconnect")
 
-# 7e. A Web Audio fallback must actually revive the native stream. The bridge
-# is no longer suspended, so resumeNative() must not be gated on a flag that is
-# never set true — otherwise a bridge that ended or errored stays dead and the
-# "fallback: live stream" status is audible silence.
-_fb = _re.search(r'fallBackToNative: function.*?\n    \},', listen, _re.S)
+# 7e. A Web Audio fallback must actually revive the native stream.
+_fb = re.search(r'fallBackToNative: function.*?\n    \},', listen, re.S)
 if not _fb or 'resumeNative()' not in _fb.group(0):
     fail("listen.php fallBackToNative() must restart the native stream via resumeNative()")
-_rn = _re.search(r'resumeNative: function.*?\n    \},', listen, _re.S)
+_rn = re.search(r'resumeNative: function.*?\n    \},', listen, re.S)
 if not _rn:
     fail("listen.php defines no resumeNative() — fallback cannot revive native audio")
 else:
     rn_body = _rn.group(0)
-    if _re.search(r'if\s*\(\s*[^)]*!\s*llPlayer\.nativeSuspended', rn_body):
+    if re.search(r'if\s*\(\s*[^)]*!\s*llPlayer\.nativeSuspended', rn_body):
         fail("listen.php resumeNative() must not be gated on nativeSuspended (never set true) — fallback would stay silent")
     if not all(x in rn_body for x in ('buildUrl()', '.load()', '.play()')):
         fail("listen.php resumeNative() must open a fresh cache-busted src, load and play it")
@@ -153,27 +150,27 @@ if "curl_init" in timing.lower() or "curl_exec" in timing.lower() or "file_get_c
 if "fppd" in timing.lower() and "no fpp" not in timing.lower():
     fail("src/Timing.php must not reference fppd — that binds it to a Pi")
 
-# 9. Host test exists and exercises shouldSend
+# 9. Host test exists and exercises the retained scheduling helpers.
 test_file = ROOT / "test" / "timing_test.php"
 if not test_file.exists():
     fail("test/timing_test.php missing — host test for Timing helper required")
 else:
     t = test_file.read_text()
-    if "shouldSend" not in t:
-        fail("test/timing_test.php does not exercise shouldSend half-second dedup")
-    if "seekPosition" not in t:
-        fail("test/timing_test.php does not exercise seekPosition")
-    if "confidence" not in t:
-        fail("test/timing_test.php does not exercise confidence")
+    for symbol in ("shouldSend", "confidence", "masterAt", "planChunk", "pcmFrames"):
+        if symbol not in t:
+            fail("test/timing_test.php does not exercise %s" % symbol)
+    for removed in ("seekPosition", "byteOffset", "ffmpegSeekArgs", "LLSyncTiming"):
+        if removed in t:
+            fail("test/timing_test.php still references removed timing symbol %s" % removed)
 
 # 10. Native clock C++ must include fpp-json.h (it reads JSON from FPP without
 # pulling in a second JSON implementation).
 if 'fpp-json.h' not in cpp:
     fail('src/FPPListenLiveSync.cpp does not include "fpp-json.h" — native clock JSON glue missing')
+if "ll_sync.json" in cpp or "persistSync" in cpp:
+    fail("src/FPPListenLiveSync.cpp still persists ll_sync.json — native status route is authoritative")
 
 # 11. Hardening: no permissive CORS header and no destructive plugin endpoints.
-# FPP's Plugin Manager owns install/reinstall/uninstall/fppd-restart; exposing
-# them over HTTP lets any page on the LAN stop or replace the player.
 if "Access-Control-Allow-Origin" in api:
     fail("api.php still emits Access-Control-Allow-Origin — plugin API must not opt into cross-origin reads")
 registered = re.findall(r"['\"]endpoint['\"]\s*=>\s*['\"]([^'\"]+)['\"]", api)
@@ -181,18 +178,118 @@ destructive = {"update", "reinstall", "uninstall", "restart-fppd", "restartfppd"
                "restart_fppd", "restart", "install"}
 for ep in registered:
     if ep.strip().lower() in destructive:
-        fail("api.php exposes destructive endpoint '%s' — only read-only check-updates is allowed" % ep)
+        fail("api.php exposes destructive endpoint '%s' — Plugin Manager owns install/update/restart" % ep)
+if "check-updates" in registered or "check-updates" in api or "llCheckUpdatesEndpoint" in api:
+    fail("check-updates endpoint or handler remains — updates belong to FPP Plugin Manager")
 
-# 12. Documentation must not drift back to the pre-block/pre-autoplay wording.
+# 12. Live-capture-only and FPP 10 hardening.
+if "llStreamFileSync" in api or "ll_sync.json" in api:
+    fail("api.php still contains removed file-sync implementation")
+if not re.search(r"validSources\s*=\s*\[\s*'auto'\s*,\s*'pulse'\s*,\s*'alsa'\s*\]", api):
+    fail("api.php source allow-list must be exactly auto/pulse/alsa")
+if "$source === 'auto'" not in api or "$isMonitor" not in api or "loopback" not in api:
+    fail("api.php Auto capture must restrict candidates to monitor/loopback sources")
+if not re.search(r"function llStreamSessionLimit\(\)\s*\{\s*return 4;", api):
+    fail("api.php global stream session limit must be 4")
+for token in ("ll_stream_sessions.json", "llStreamSessionAcquire", "llStreamSessionRelease", "register_shutdown_function"):
+    if token not in api:
+        fail("api.php missing stream session cap component: %s" % token)
+if "capture-probe" in api or "parecord" in api:
+    fail("api.php still references removed capture-probe file or parecord capture")
+test_start = api.find("function llTestEndpoint()")
+test_end = api.find("\nfunction llIconEndpoint", test_start)
+test_body = api[test_start:test_end] if test_start >= 0 and test_end > test_start else ""
+if "setsid nice -n 19" not in test_body or "posix_kill(-$pid, 9)" not in test_body:
+    fail("llTestEndpoint() must run a low-priority process group and kill the whole group")
+if "3.0" not in test_body or "Audio capture probe (3s)" not in test_body:
+    fail("llTestEndpoint() must enforce the ~3 second in-memory probe deadline")
+if "REMOTE_ADDR" in api:
+    fail("api.php logs or reads REMOTE_ADDR — do not record listener IP addresses")
+if "function llGetDetectedMedia" not in api or "function llGetFallbackMedia" in api:
+    fail("api.php must use llGetDetectedMedia() for display-only detected media")
+media_fn = re.search(r"function llGetMediaPath\(.*?\n\}", api, re.S)
+if not media_fn:
+    fail("api.php missing llGetMediaPath()")
+else:
+    mb = media_fn.group(0)
+    for required in ("llMediaRoot()", "llPathInMediaRoot", "\\0"):
+        if required not in mb:
+            fail("llGetMediaPath() missing required containment guard: %s" % required)
+    if "/home/fpp/media" in mb or "shell_exec" in mb or "find " in mb:
+        fail("llGetMediaPath() still uses hardcoded media bases or broad find")
+if "/home/fpp/media/music" in api or "/home/fpp/media/videos" in api:
+    fail("api.php still contains hardcoded /home/fpp/media music/videos bases")
+if "ll_sync.json" in listen or "capture-probe" in listen:
+    fail("listen.php still references removed persistence/probe file")
+if "/home/fpp/media/logs" in listen:
+    fail("listen.php still hardcodes a /home/fpp/media log path in UI text")
+
+# 13. Metadata, privacy and FPP 10 support declarations.
+allowed_platforms = {
+    "Raspberry Pi", "BeagleBone Black", "BeagleBone 64",
+    "Armbian", "Debian", "Ubuntu", "Fedora",
+}
+info = {}
+privacy = {}
+try:
+    info = json.loads(read(PLUGIN_INFO))
+    privacy = info.get("privacy", {})
+    if info.get("minCpuCores") != 2:
+        fail("pluginInfo.json minCpuCores must be 2")
+    if info.get("minMemoryMB") != 512:
+        fail("pluginInfo.json minMemoryMB must remain 512")
+    versions = info.get("versions", [])
+    if not isinstance(versions, list) or len(versions) != 1:
+        fail("pluginInfo.json must declare exactly one FPP 10 version entry")
+    else:
+        v = versions[0]
+        if v.get("minFPPVersion") != "10.0" or v.get("maxFPPVersion") != "10.99":
+            fail("pluginInfo.json version range must be 10.0–10.99")
+        if v.get("allowUpdates") != 1:
+            fail("pluginInfo.json must keep allowUpdates enabled for Plugin Manager")
+        platforms = set(v.get("platforms", []))
+        if platforms != allowed_platforms:
+            fail("pluginInfo.json platforms must be the 7 FPP 10 platforms (no MacOS/UNKNOWN)")
+        deps = v.get("dependencies", {})
+        if "ffmpeg" not in deps.get("packages", []):
+            fail("pluginInfo.json must declare ffmpeg dependency")
+    if privacy.get("remoteAccess") != "none":
+        fail("pluginInfo.json privacy.remoteAccess must remain none")
+    sends = privacy.get("sends", [])
+    radio_send = any(
+        isinstance(s, dict) and s.get("alwaysOn") is False and
+        any(k.lower() in (str(s.get("to", "")) + " " + str(s.get("what", ""))).lower()
+            for k in ("BackgroundMusic", "AfterHours", "internet-radio"))
+        for s in sends
+    )
+    if not radio_send:
+        fail("pluginInfo.json must declare the conditional BackgroundMusic/AfterHours internet-radio URL fetch")
+    kinds = {s.get("kind") for s in privacy.get("systemChanges", []) if isinstance(s, dict)}
+    if not {"core-settings", "download"}.issubset(kinds):
+        fail("pluginInfo.json systemChanges must declare core-settings and download (FFmpeg)")
+    sensors = privacy.get("sensors", [])
+    if not any(isinstance(s, dict) and s.get("type") == "microphone" and s.get("stored") is False for s in sensors):
+        fail("pluginInfo.json must declare a microphone sensor with stored:false")
+except ValueError:
+    fail("pluginInfo.json is not valid JSON")
+except (AttributeError, TypeError):
+    fail("pluginInfo.json privacy/versions have unexpected shape")
+
+# 14. Documentation must not drift back to the pre-block/pre-autoplay wording
+#     or removed FPP versions/update/file-sync features.
 DOC_FILES = [
     "README.md", "CONTRIBUTING.md", "SECURITY.md", "pluginInfo.json",
-    "apiDocs.json", "help.php", "about.php", "config.php",
+    "apiDocs.json", "help.php", "about.php", "config.php", "developer.php",
+    "status.php", "listen.php", "logs.php",
 ] + [str(p.relative_to(ROOT)) for p in sorted((ROOT / "help").glob("*.php"))]
 STALE_DOC_TEXT = [
     "duration=0.5", "duration=1.5", "every 500 ms", "500 ms on the Listen page",
     "~0.6–1.5 s", "0.6-1.5 s", "only its volume preference",
     "volume choice in localStorage", "wall-clock reference",
     "Click <b>▶ Play</b>", "click **▶ Play**",
+    "File Sync", "file-sync", "file sync", "ll_sync.json", "check-updates",
+    "FPP 8", "FPP 9", "FPP 11", "8.x", "9.x", "11.x", "older release",
+    "streams the current media", "Check for Updates",
 ]
 for doc in DOC_FILES:
     text = read(ROOT / doc)
@@ -200,32 +297,44 @@ for doc in DOC_FILES:
         if stale in text:
             fail("documentation '%s' still contains stale text: %s" % (doc, stale))
 
-# 13. The privacy disclosure and the docs must agree about microphone access.
-# The capture path falls back to generic ALSA/Pulse devices, which on some
-# hardware are microphone inputs. The manifest declares a microphone sensor
-# (stored: false); no doc may go back to claiming no microphone is accessed.
-try:
-    privacy = json.loads(read(ROOT / "pluginInfo.json"))["privacy"]
-    declares_mic = any(s.get("type") == "microphone" for s in privacy.get("sensors", []))
-    mic_denials = (
-        "No microphone or camera is accessed",
-        "not a mic input",
-        "Camera and microphone access: none",
-    )
-    mic_claims = ("may be a mic input", "can be a microphone", "on some hardware is a microphone")
-    for doc in DOC_FILES:
-        text = read(ROOT / doc)
-        if declares_mic and any(s in text for s in mic_denials):
-            fail("documentation '%s' denies microphone access but pluginInfo.json declares a microphone sensor" % doc)
-        if not declares_mic and any(s in text for s in mic_claims):
-            fail("documentation '%s' claims microphone capture but pluginInfo.json declares no microphone sensor" % doc)
-except (KeyError, ValueError):
-    fail("pluginInfo.json has no readable privacy block")
+# 15. The privacy disclosure and the docs must agree about microphone access:
+#     Auto mode excludes physical inputs, while explicit Pulse/ALSA selection
+#     may capture one, so the manifest declares a microphone sensor (no storage).
+declares_mic = any(isinstance(s, dict) and s.get("type") == "microphone"
+                   for s in privacy.get("sensors", []))
+if not declares_mic:
+    fail("pluginInfo.json privacy.sensors must declare microphone access")
+mic_denials = (
+    "No microphone or camera is accessed",
+    "not a mic input",
+    "Camera and microphone access: none",
+)
+mic_claims = ("may be a mic input", "can be a microphone", "on some hardware is a microphone")
+for doc in DOC_FILES:
+    text = read(ROOT / doc)
+    if declares_mic and any(s in text for s in mic_denials):
+        fail("documentation '%s' denies microphone access but pluginInfo.json declares a microphone sensor" % doc)
+    if not declares_mic and any(s in text for s in mic_claims):
+        fail("documentation '%s' claims microphone capture but pluginInfo.json declares no microphone sensor" % doc)
+MIC_DOCS = [
+    "README.md", "SECURITY.md", "about.php", "help.php",
+    "help/about.php", "help/config.php", "help/help.php", "pluginInfo.json",
+]
+for doc in MIC_DOCS:
+    if "microphone" not in read(ROOT / doc).lower():
+        fail("documentation '%s' does not disclose microphone access" % doc)
+
+# JSON schemas must parse even if no full JSON-schema library is installed.
+for jf in ("pluginInfo.json", "apiDocs.json"):
+    try:
+        json.loads(read(ROOT / jf))
+    except ValueError:
+        fail("%s is not valid JSON" % jf)
 
 if failures:
     print("glue lint FAILED:")
     for f in failures:
-        print(f"  - {f}")
+        print("  - %s" % f)
     sys.exit(1)
 else:
     print("glue lint: all checks passed")

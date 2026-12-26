@@ -22,8 +22,9 @@
  *     __DIR__ in the copy is rewritten to the real plugin directory so the
  *     settings/log paths and the Timing.php require still point at the tree.
  *  2. FPP stubs live in the GLOBAL namespace because api.php probes them with
- *     function_exists('Name') string lookups. Its LLSyncTiming::* calls are
- *     aliased by an LLRuntimeTest\LLSyncTiming subclass of the global helper.
+ *     function_exists('Name') string lookups. Its FPPListenLiveTiming::* calls
+ *     are aliased by an LLRuntimeTest\FPPListenLiveTiming subclass of the
+ *     global helper.
  */
 
 namespace LLRuntimeTest {
@@ -32,11 +33,11 @@ namespace LLRuntimeTest {
         $GLOBALS['ll_headers'][] = $header;
     }
 
-    // Timing.php has no namespace, so it defines the GLOBAL LLSyncTiming.
+    // Timing.php has no namespace, so it defines the GLOBAL FPPListenLiveTiming.
     // Load it here, before the alias, so the parent class exists when declared.
     require_once dirname(__DIR__) . '/src/Timing.php';
-    // api.php's in-namespace LLSyncTiming::* calls resolve to this subclass.
-    class LLSyncTiming extends \LLSyncTiming {}
+    // api.php's in-namespace FPPListenLiveTiming::* calls resolve to this subclass.
+    class FPPListenLiveTiming extends \FPPListenLiveTiming {}
 }
 
 namespace {
@@ -121,8 +122,14 @@ namespace {
         $names[] = isset($ep['endpoint']) ? (string)$ep['endpoint'] : '';
     }
     foreach (['status', 'diagnostics', 'nowplaying', 'stream', 'media', 'save',
-              'test', 'icon', 'logs', 'sync', 'clock', 'check-updates'] as $expected) {
+              'test', 'icon', 'logs', 'sync', 'clock'] as $expected) {
         rt_check(in_array($expected, $names, true), "endpoint '$expected' is registered");
+    }
+    rt_check(!in_array('check-updates', $names, true),
+             'removed update-check endpoint is not registered');
+    foreach (['llStreamFileSync', 'llCheckUpdatesEndpoint', 'llGetFallbackMedia'] as $removed) {
+        rt_check(!function_exists('LLRuntimeTest\\' . $removed),
+                 "removed symbol '$removed' is not defined");
     }
     $forbidden = ['update', 'reinstall', 'uninstall', 'restart-fppd', 'restartfppd',
                   'restart_fppd', 'restart', 'install'];
@@ -177,9 +184,9 @@ namespace {
     $GLOBALS['ll_json'] = [];
     $sync = \LLRuntimeTest\llSyncEndpoint();
     rt_check(is_array($sync), 'llSyncEndpoint() returns an array');
-    $allowedSources = ['c++', 'file', 'fallback'];
+    $allowedSources = ['c++', 'fallback'];
     rt_check(isset($sync['source']) && in_array($sync['source'], $allowedSources, true),
-             'sync source is one of c++/file/fallback');
+             'sync source is c++ or fallback (no file source)');
     rt_check(array_key_exists('duration', $sync), 'sync always has duration');
     rt_check(array_key_exists('has_duration', $sync), 'sync always has has_duration');
     rt_check(array_key_exists('has_media', $sync), 'sync always has has_media');
@@ -275,6 +282,31 @@ namespace {
     $cacheDir = \LLRuntimeTest\llGetCacheDir();
     rt_check(is_string($cacheDir) && is_dir($cacheDir) && is_writable($cacheDir),
              'cache directory is writable even when plugindata is root-owned');
+
+    rt_case('global stream session cap');
+    $registry = \LLRuntimeTest\llStreamSessionRegistryFile();
+    $lock = $cacheDir . '/ll_stream_sessions.lock';
+    @unlink($registry);
+    $ids = [];
+    for ($i = 0; $i < 4; $i++) {
+        $id = \LLRuntimeTest\llStreamSessionAcquire();
+        rt_check(is_string($id) && $id !== '', "stream session $i acquired");
+        if (is_string($id)) $ids[] = $id;
+    }
+    rt_check(\LLRuntimeTest\llStreamSessionAcquire() === null,
+             'fifth concurrent stream session is rejected');
+    if (isset($ids[0])) {
+        \LLRuntimeTest\llStreamSessionHeartbeat($ids[0]);
+        \LLRuntimeTest\llStreamSessionRelease($ids[0]);
+    }
+    $replacement = \LLRuntimeTest\llStreamSessionAcquire();
+    rt_check(is_string($replacement) && $replacement !== '',
+             'released stream slot can be reacquired');
+    foreach (array_merge(array_slice($ids, 1), is_string($replacement) ? [$replacement] : []) as $id) {
+        \LLRuntimeTest\llStreamSessionRelease($id);
+    }
+    @unlink($registry);
+    @unlink($lock);
 
     rt_case('one-shot fresh status');
     $tf = $cacheDir . '/ll_transport.json';

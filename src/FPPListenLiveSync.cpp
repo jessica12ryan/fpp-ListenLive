@@ -1,7 +1,6 @@
 #include "fpp-pch.h"
 
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 #include <iostream>
@@ -9,14 +8,12 @@
 #include <cstring>
 #include <cmath>
 #include <mutex>
-#include <atomic>
 #include <chrono>
 // FPP's portability shim picks the right jsoncpp header on Debian and macOS.
 #include "fpp-json.h"
 
 #include "Plugin.h"
 #include "MultiSync.h"
-#include "Warnings.h"
 
 #ifdef PM_HAVE_NOARG_REGISTER_APIS
 #include "fpphttp.h"
@@ -54,9 +51,6 @@ public:
     {
         LogInfo(VB_PLUGIN, "Initializing ListenLive Sync Plugin (MultiSync sequence+media, exact)\n");
         MultiSync::INSTANCE.addMultiSyncPlugin(this);
-        if (!MultiSync::INSTANCE.isMultiSyncEnabled()) {
-            WarningHolder::AddWarning("ListenLive Sync: MultiSync not enabled — exact frame sync requires MultiSync. Enable it in FPP Settings → MultiSync; until then the player is labeled not frame-exact.");
-        }
     }
 
     virtual ~FPPListenLiveSyncPlugin()
@@ -260,22 +254,17 @@ private:
     {
         (void)fileType;
         int curHalf = static_cast<int>(seconds * 2.0f);
-        bool changed = false;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            bool seek = (st.seconds >= 0 && (seconds < st.seconds || seconds - st.seconds > 0.6f));
-            if (st.half != curHalf || st.file != filename || seek) {
-                st.half = curHalf;
-                st.file = filename;
-                st.seconds = seconds;
-                st.mono = monotonicMs();
-                st.wall = wallClockMs();
-                st.frames = frames;
-                st.seen = true;
-                changed = true;
-            }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        bool seek = (st.seconds >= 0 && (seconds < st.seconds || seconds - st.seconds > 0.6f));
+        if (st.half != curHalf || st.file != filename || seek) {
+            st.half = curHalf;
+            st.file = filename;
+            st.seconds = seconds;
+            st.mono = monotonicMs();
+            st.wall = wallClockMs();
+            st.frames = frames;
+            st.seen = true;
         }
-        if (changed) persistSync();
     }
 
     // Called with m_mutex held. Returns the state to report, or nullptr.
@@ -353,45 +342,6 @@ private:
         Json::StreamWriterBuilder b;
         b["indentation"] = "";
         return Json::writeString(b, j);
-    }
-
-    // Shared by Send*/Received* and media/sequence: atomic persist to
-    // plugindata for the PHP fallback. Plugindata only — never /tmp (§5).
-    void persistSync()
-    {
-        Json::Value j;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            int64_t nowMono = monotonicMs();
-            const SyncState *st = chosenLocked(nowMono);
-            bool hasMedia = st && !st->file.empty() && st->seconds >= 0;
-            j["media"] = hasMedia ? st->file : "";
-            j["file_type"] = hasMedia ? (st == &m_media ? "media" : "sequence") : "";
-            j["seconds"] = hasMedia ? st->seconds : -1.0f;
-            j["monotonic_ms"] = hasMedia ? (Json::Int64)st->mono : (Json::Int64)0;
-            j["wall_ms"] = hasMedia ? (Json::Int64)st->wall : (Json::Int64)0;
-            j["epoch_ms"] = (Json::Int64)m_epochWall;
-            j["has_media"] = hasMedia;
-            j["confidence"] = (hasMedia && (nowMono - st->mono) < LL_FRESH_MS) ? "exact" : "unresolved";
-        }
-        std::string plugindataDir = getFPPMediaDir("/plugindata/fpp-ListenLive");
-        size_t slash = plugindataDir.find_last_of('/');
-        if (slash != std::string::npos) mkdir(plugindataDir.substr(0, slash).c_str(), 0775);
-        mkdir(plugindataDir.c_str(), 0775);
-        static std::atomic<int> s_tmpCounter{0};
-        std::string tmpPath = plugindataDir + "/ll_sync.json.tmp." +
-                              std::to_string(monotonicMs()) + "." +
-                              std::to_string(++s_tmpCounter);
-        std::string finalPath = plugindataDir + "/ll_sync.json";
-        FILE *f = fopen(tmpPath.c_str(), "w");
-        if (f) {
-            Json::StreamWriterBuilder b;
-            b["indentation"] = "";
-            std::string out = Json::writeString(b, j);
-            fwrite(out.c_str(), 1, out.size(), f);
-            fclose(f);
-            if (rename(tmpPath.c_str(), finalPath.c_str()) != 0) remove(tmpPath.c_str());
-        }
     }
 
     static int64_t monotonicMs()

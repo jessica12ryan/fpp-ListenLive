@@ -10,7 +10,7 @@
  */
 $llPluginDir = __DIR__;
 require_once $llPluginDir . '/ui_settings.php';
-$llSettings = llUISettings();
+$llSettings = fppListenLiveUISettings();
 // Do NOT overwrite FPP global $settings — keep it for UI level detection
 // Tabs.inc will read $GLOBALS['settings']['uiLevel'] correctly
 $_fppUiLevel = (int)($GLOBALS['settings']['uiLevel'] ?? 0);
@@ -49,19 +49,19 @@ $showDevTab = $uiLevel >= 3;
                     <td style="padding: 4px;"><b>Audio Source:</b></td>
                     <td style="padding: 4px;">
                         <select id="ll_source">
-                            <option value="auto" <?php echo ($llSettings['source']==='auto'?'selected':''); ?>>Auto (try PipeWire/Pulse → ALSA)</option>
-                            <option value="pulse" <?php echo ($llSettings['source']==='pulse'?'selected':''); ?>>PulseAudio only</option>
-                            <option value="alsa" <?php echo ($llSettings['source']==='alsa'?'selected':''); ?>>ALSA only</option>
-                            <option value="file" <?php echo ($llSettings['source']==='file'?'selected':''); ?>>File Sync (stream media file)</option>
+                            <option value="auto" <?php echo ($llSettings['source']==='auto'?'selected':''); ?>>Auto (monitors/loopbacks only)</option>
+                            <option value="pulse" <?php echo ($llSettings['source']==='pulse'?'selected':''); ?>>PulseAudio (monitors or explicit source)</option>
+                            <option value="alsa" <?php echo ($llSettings['source']==='alsa'?'selected':''); ?>>ALSA (loopback or explicit device)</option>
                         </select>
-                        <span id="ll_source_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="How FPP&#39;s audio is captured. Auto (recommended) tries PipeWire/PulseAudio monitor sources first — exact copy of what the audience hears, including sequences, media and effects — then falls back to ALSA loopback. Choose PulseAudio only or ALSA only to force a backend, or File Sync to stream the current media file directly (seeks to elapsed position)."><img id="ll_source_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
+                        <span id="ll_source_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="How FPP&#39;s audio is captured live. Auto (recommended) uses only monitor/loopback sources — an exact copy of what the audience hears, including sequences, media and effects. Explicit PulseAudio or ALSA modes use the device entered below; that device may be a physical microphone or line-in input."><img id="ll_source_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
+                        <div class="text-warning" style="font-size:12px; margin-top:4px;">Warning: explicit PulseAudio/ALSA device selections can capture a physical microphone or line-in input. Auto mode uses monitors/loopbacks only.</div>
                     </td>
                 </tr>
                 <tr id="row_pulse" style="<?php echo $llSettings['source']==='alsa' ? 'display:none;' : ''; ?>">
                     <td style="padding: 4px;"><b>Pulse Source:</b></td>
                     <td style="padding: 4px;">
                         <input type="text" id="ll_pulse_source" size="30" value="<?php echo htmlspecialchars($llSettings['pulse_source'] ?? 'auto'); ?>" placeholder="auto">
-                        <span id="ll_pulse_source_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="PipeWire/PulseAudio source to capture. Use &quot;auto&quot; to let the plugin pick the best monitor (prefers fpp_group_default.monitor on FPP 9+ with PipeWire, which carries the full show mix). Or enter a specific source name like alsa_output.platform-bcm2835_audio.stereo-fallback.monitor. Detected sources are listed below."><img id="ll_pulse_source_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
+                        <span id="ll_pulse_source_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="PipeWire/PulseAudio source to capture. &quot;auto&quot; with Auto mode selects only monitor/loopback sources (prefers fpp_group_default.monitor on FPP 10). Entering a specific source name here with PulseAudio mode selects that source explicitly and may capture a physical microphone or line input. Detected sources are listed below."><img id="ll_pulse_source_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
                         <div id="ll_pulse_list" class="text-secondary" style="font-size:12px; margin-top:4px;"></div>
                     </td>
                 </tr>
@@ -69,7 +69,7 @@ $showDevTab = $uiLevel >= 3;
                     <td style="padding: 4px;"><b>ALSA Device:</b></td>
                     <td style="padding: 4px;">
                         <input type="text" id="ll_alsa_device" size="30" value="<?php echo htmlspecialchars($llSettings['alsa_device'] ?? 'default'); ?>" placeholder="default">
-                        <span id="ll_alsa_device_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="ALSA capture device. Common values: default (mixer default), hw:0,0 (first card, first device), plughw:0,0 (with format conversion). On some hardware you may need the snd-aloop loopback device (hw:Loopback,1,0) if your audio hardware doesn&#39;t support concurrent capture. Detected devices are listed below."><img id="ll_alsa_device_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
+                        <span id="ll_alsa_device_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="ALSA capture device. Auto mode uses ALSA loopback only (hw:Loopback,1,0). Choosing ALSA as the source makes this an explicit device selection — default, hw:0,0, plughw:0,0, etc. — which may be a physical microphone or line input. Detected devices are listed below."><img id="ll_alsa_device_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
                         <div id="ll_alsa_list" class="text-secondary" style="font-size:12px; margin-top:4px;"></div>
                     </td>
                 </tr>
@@ -81,7 +81,7 @@ $showDevTab = $uiLevel >= 3;
                             <option value="<?php echo $br; ?>" <?php echo ($llSettings['bitrate']===$br?'selected':''); ?>><?php echo $br; ?></option>
                             <?php endforeach; ?>
                         </select>
-                        <span id="ll_bitrate_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="MP3 encoding bitrate for the fallback stream only. Higher = better quality but more CPU and bandwidth. 128k is recommended; 64k/96k reduce CPU. The exact Web Audio path uses raw PCM and ignores this setting."><img id="ll_bitrate_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
+                        <span id="ll_bitrate_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="MP3 encoding bitrate for the live stream. Higher = better quality but more CPU and bandwidth. 128k is recommended; 64k/96k reduce CPU. The exact Web Audio path uses raw PCM and ignores this setting."><img id="ll_bitrate_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
                     </td>
                 </tr>
                 <tr>
@@ -127,15 +127,15 @@ $showDevTab = $uiLevel >= 3;
     <fieldset class="border p-3">
         <legend>How Audio Capture Works</legend>
         <div class="p-3">
-            <p>These settings control the fallback MP3 stream. The primary Web Audio path fetches raw PCM blocks from FPP's media tree and is frame-locked to MultiSync; the fallback stream obtains audio this way:</p>
+            <p>Listen Live always captures FPP's live audio output. The Web Audio path fetches raw PCM blocks from FPP's media tree and is frame-locked to MultiSync; the live MP3 stream is obtained this way:</p>
             <ul>
-                <li><b>PulseAudio (recommended):</b> captures the <code>.monitor</code> source of the output device — exact copy of what the audience hears, including sequences + media + effects. Enable PulseAudio in FPP Settings → Audio if available.</li>
-                <li><b>ALSA:</b> captures the hardware device (e.g. <code>default</code> or <code>hw:0,0</code>). You may need an ALSA loopback device (<code>snd-aloop</code>) if your audio hardware doesn't support concurrent capture.</li>
-                <li><b>File Sync (default fallback):</b> the plugin first streams the <b>current media file</b>, seeking to the elapsed position. Live capture is used only when no file is available.</li>
+                <li><b>Auto (recommended):</b> captures only monitor/loopback sources. On FPP 10 with PipeWire this prefers <code>fpp_group_default.monitor</code> — an exact copy of what the audience hears, including sequences + media + effects.</li>
+                <li><b>PulseAudio:</b> in Auto mode uses Pulse monitor/loopback sources only. Explicit Pulse mode honors the source entered above and may target a physical microphone or line input.</li>
+                <li><b>ALSA:</b> in Auto mode uses only an ALSA loopback device (<code>snd-aloop</code>). Explicit ALSA mode uses the selected device, which may be a physical microphone or line input.</li>
             </ul>
             <p class="text-secondary" style="font-size:13px;">
-                The stream is served as <code>audio/mpeg</code> at <code>api/plugin/fpp-ListenLive/stream</code> and played with a standard HTML5 &lt;audio&gt; element — no extra ports or Icecast server required.
-                For best results, keep the browser tab on the same LAN as FPP. The exact path adds ~0.5 s of audible latency; the fallback stream has unmeasured browser/network buffering.
+                The live stream is served as <code>audio/mpeg</code> at <code>api/plugin/fpp-ListenLive/stream</code> and played with a standard HTML5 &lt;audio&gt; element — no extra ports or Icecast server required. Up to 4 active playback sessions are allowed globally.
+                For best results, keep the browser tab on the same LAN as FPP. The exact path adds ~0.5 s of audible latency; the live stream has unmeasured browser/network buffering.
             </p>
         </div>
     </fieldset>
@@ -234,8 +234,8 @@ function escHtml(s){ if(s==null) return ''; return String(s).replace(/&/g,'&amp;
 $(document).ready(function(){
     $('#ll_source').on('change', function(){
         var v=$(this).val();
-        $('#row_pulse').toggle(v !== 'alsa' && v !== 'file');
-        $('#row_alsa').toggle(v !== 'pulse' && v !== 'file');
+        $('#row_pulse').toggle(v !== 'alsa');
+        $('#row_alsa').toggle(v !== 'pulse');
     });
     llConfig.refreshSources();
     if (typeof SetupToolTips === 'function') SetupToolTips();

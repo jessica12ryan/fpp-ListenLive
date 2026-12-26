@@ -3,7 +3,7 @@
     "/ListenLive/sync": {
       "get": {
         "summary": "Frame-exact sync state from FPP's MultiSync clock",
-        "description": "Returns the current media or sequence position from FPP's native MultiSync clock, extrapolated with a steady_clock delta. Media and sequence sync are tracked separately; fresh media wins so the reported position always corresponds to the audio file being fetched. The PHP wrapper re-anchors the snapshot to its response time and returns master_seconds: the browser must add only its measured RTT/2 and must never subtract browser wall time from server wall time (that is clock skew, not latency). On players and remotes this requires MultiSync to be enabled (FPP Settings -> MultiSync); otherwise confidence is 'unresolved'. The native plugin also mirrors state to <mediadir>/plugindata/fpp-ListenLive/ll_sync.json. The legacy HTTP variant uses ?clock=1 to return the clock payload instead. The wrapper also returns a compact transport block from a cached fppd status read: listen.php uses it to auto-play when the page opens during a show, cut over exactly once on a track/sequence change, and go idle when the show ends. Timing still comes only from the native MultiSync position.",
+        "description": "Returns the current media or sequence position from FPP's native MultiSync clock, extrapolated with a steady_clock delta. Media and sequence sync are tracked separately; fresh media wins so the reported position always corresponds to the audio file being fetched. The PHP wrapper re-anchors the snapshot to its response time and returns master_seconds: the browser must add only its measured RTT/2 and must never subtract browser wall time from server wall time (that is clock skew, not latency). On players and remotes this requires MultiSync to be enabled (FPP Settings -> MultiSync); otherwise confidence is 'unresolved'. The wrapper prefers this native route (source 'c++') and degrades to a PHP status-poll fallback (source 'fallback') when the native clock is unavailable; it never reads a clock from a persisted file. The wrapper also returns a compact transport block from a cached fppd status read: listen.php uses it to auto-play when the page opens during a show, cut over exactly once on a track/sequence change, and go idle when the show ends. Timing still comes only from the native MultiSync position when available and the status poll otherwise.",
         "responses": {
           "200": {
             "description": "Sync state (always answerable; precision degrades to unresolved/stale rather than failing)",
@@ -35,7 +35,7 @@
                     "playlist_mono": { "type": "integer", "description": "Monotonic timestamp of the last playlist update, in milliseconds." },
                     "duration": { "type": "number", "description": "Total media duration in seconds when known; may be added by the PHP wrapper or an updated native build." },
                     "has_duration": { "type": "boolean", "description": "True when 'duration' is a trustworthy value for the current media." },
-                    "source": { "type": "string", "description": "PHP wrapper: clock source (native/c++/file/fallback)." },
+                    "source": { "type": "string", "enum": ["c++", "fallback"], "description": "PHP wrapper: clock source ('c++' native MultiSync clock, or 'fallback' status poll)." },
                     "server_monotonic_ms": { "type": "integer", "description": "PHP wrapper: server monotonic timestamp for round-trip compensation." },
                     "server_wall_ms": { "type": "integer", "description": "PHP wrapper: server wall timestamp for round-trip compensation." },
                     "sync_media": { "type": "string", "description": "For a sequence, the native media/sequence name that produced the clock; the 'media' field is remapped to current_song for audio chunk fetching." },
@@ -71,7 +71,7 @@
     "/ListenLive/clock": {
       "get": {
         "summary": "Monotonic and wall clock",
-        "description": "Returns the native plugin's steady_clock and system_clock readings, used to anchor Web Audio scheduling without media. The PHP wrapper (/api/plugin/fpp-ListenLive/clock) returns PHP clock values when the native route is unavailable. In the legacy HTTP variant this payload is returned by /ListenLive/sync?clock=1.",
+        "description": "Returns the native plugin's steady_clock and system_clock readings, used to anchor Web Audio scheduling without media. The PHP wrapper (/api/plugin/fpp-ListenLive/clock) returns PHP clock values when the native route is unavailable.",
         "responses": {
           "200": {
             "description": "Clock snapshot (always answerable)",
