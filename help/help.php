@@ -31,7 +31,7 @@
 <h4>Requirements</h4>
 <ul>
     <li>FPP 10.x; MultiSync enabled for exact timing; a modern Web Audio browser on the same LAN.</li>
-    <li><b>FFmpeg</b> on the FPP host — declared as a dependency in <code>pluginInfo.json</code> and installed by FPP 10's Plugin Manager. If missing, run <code>apt update &amp;&amp; apt install -y ffmpeg</code> as root on the FPP host (FPP runs its installer as root, so no <code>sudo</code> is needed there).</li>
+    <li><b>FFmpeg</b> on the FPP host — declared as a dependency in <code>pluginInfo.json</code> and installed by FPP 10's Plugin Manager. If missing, reinstall the plugin via Plugin Manager (or install ffmpeg on the host).</li>
     <li>For the live stream: a PipeWire/PulseAudio monitor or ALSA loopback source. Auto mode excludes physical inputs; explicit PulseAudio/ALSA selection may target a microphone or line-in input.</li>
 </ul>
 

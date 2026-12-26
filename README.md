@@ -16,7 +16,7 @@ Listen Live lets you monitor your show from the FPP UI (Status/Control → Liste
 ## Requirements
 
 - **FPP 10.x** (10.0–10.99 is the only supported range declared in `pluginInfo.json`).
-- **ffmpeg** on the FPP host. It is declared as a dependency in `pluginInfo.json`, so FPP Plugin Manager installs it automatically. If it is missing, run `apt update && apt install -y ffmpeg` as root on the FPP host.
+- **ffmpeg** on the FPP host. It is declared as a dependency in `pluginInfo.json`, so FPP Plugin Manager installs it automatically. If it is missing, reinstall the plugin via FPP Plugin Manager to install the declared dependency.
 - **MultiSync enabled** (FPP Settings → MultiSync) for exact frame sync across players/remotes. Without it the player still works using the PHP status-poll fallback.
 - A capture backend for the live stream: PipeWire/PulseAudio monitor sources are preferred, or an ALSA loopback device (`snd-aloop`). Auto mode uses only monitors/loopbacks. Explicitly selecting PulseAudio or ALSA uses the source/device you enter and may capture a physical microphone or line-in input.
 - Internal caches (fppd status, durations, detection) fall back to a writable directory under `plugindata` if the plugin data directory is root-owned; the installer now chowns it to the FPP user for new installs.

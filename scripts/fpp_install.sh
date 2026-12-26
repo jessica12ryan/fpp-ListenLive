@@ -52,7 +52,7 @@ done
 
 # Check ffmpeg (FPP 10 Plugin Manager installs the declared ffmpeg dependency)
 if ! command -v ffmpeg >/dev/null 2>&1; then
-    echo "fpp-ListenLive: WARNING - ffmpeg not found. Install with: apt update && apt install -y ffmpeg"
+    echo "fpp-ListenLive: WARNING - ffmpeg not found. It is declared as an FPP package dependency (pluginInfo.json dependencies.packages); reinstall via Plugin Manager or install ffmpeg on the host."
     echo "fpp-ListenLive: FFmpeg is required for live audio capture."
 else
     echo "fpp-ListenLive: ffmpeg found at $(command -v ffmpeg)"

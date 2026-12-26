@@ -89,7 +89,7 @@ $showDevTab = $uiLevel >= 3;
             <h3>Requirements</h3>
             <ul>
                 <li>FPP 10.x.</li>
-                <li><b>FFmpeg</b> on the FPP host — declared as a dependency in <code>pluginInfo.json</code> and installed by FPP 10's Plugin Manager. If missing, run <code>apt update &amp;&amp; apt install -y ffmpeg</code> as root on the FPP host (no <code>sudo</code> needed when FPP runs the installer).</li>
+                <li><b>FFmpeg</b> on the FPP host — declared as a dependency in <code>pluginInfo.json</code> and installed by FPP 10's Plugin Manager. If missing, reinstall the plugin via Plugin Manager (or install ffmpeg on the host).</li>
                 <li><b>MultiSync</b> enabled in FPP Settings → MultiSync for exact timing across players/remotes; a PHP status-poll fallback is used otherwise.</li>
                 <li>For the live stream: a PipeWire/PulseAudio monitor or ALSA loopback source. Auto mode excludes physical inputs; explicitly choosing PulseAudio/ALSA can target a microphone or line-in input.</li>
                 <li>A modern browser with Web Audio, on the same LAN as FPP.</li>

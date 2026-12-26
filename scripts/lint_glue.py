@@ -289,6 +289,9 @@ try:
         deps = v.get("dependencies", {})
         if "ffmpeg" not in deps.get("packages", []):
             fail("pluginInfo.json must declare ffmpeg dependency")
+        for sh in ("scripts/fpp_install.sh", "scripts/fpp_uninstall.sh"):
+            if re.search(r"\bapt(?:-get)?\s+(?:install|remove|purge|update|upgrade)\b", read(ROOT / sh)):
+                fail("%s must not call apt/apt-get directly; use pluginInfo.json dependencies.packages" % sh)
     if privacy.get("remoteAccess") != "none":
         fail("pluginInfo.json privacy.remoteAccess must remain none")
     sends = privacy.get("sends", [])

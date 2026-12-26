@@ -1182,7 +1182,7 @@ function fppListenLiveStreamEndpoint() {
         header('HTTP/1.1 503 Service Unavailable');
         header('Content-Type: application/json');
         fppListenLiveLog('Stream unavailable: ffmpeg not found');
-        return fppListenLiveJson(['success' => false, 'error' => 'FFmpeg not found. Install the declared ffmpeg dependency via the FPP Plugin Manager, or apt-get install ffmpeg.']);
+        return fppListenLiveJson(['success' => false, 'error' => 'FFmpeg not found. Reinstall the plugin via the FPP Plugin Manager to install its declared ffmpeg dependency.']);
     }
     // Global cap: at most 4 active live playback sessions across all workers.
     $streamSessionId = fppListenLiveStreamSessionAcquire();

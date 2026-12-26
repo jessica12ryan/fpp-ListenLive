@@ -1856,7 +1856,7 @@ var llPlayer = {
                 if (d.afterhours_status) html += '<tr><td style="padding:4px;"><b>AfterHours:</b></td><td style="padding:4px;"><span class="text-success">Plugin responding</span> <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="AfterHours plugin responded to status check. Its stream metadata is shown for status display when FPP is idle; live capture streams the FPP audio output."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
                 html += '<tr><td style="padding:4px;"><b>Stream URL:</b></td><td style="padding:4px;"><code>api/plugin/fpp-ListenLive/stream</code> <a href="api/plugin/fpp-ListenLive/stream" target="_blank" style="margin-left:8px;">Open directly</a></td></tr>';
                 if (!det.ffmpeg) {
-                    html += '<tr><td colspan="2" style="padding:8px;"><span class="text-warning">FFmpeg is required for live capture. Install it via the declared dependency in the FPP Plugin Manager (or <code>apt-get install ffmpeg</code>).</span></td></tr>';
+                    html += '<tr><td colspan="2" style="padding:8px;"><span class="text-warning">FFmpeg is required for live capture. Reinstall the plugin via the FPP Plugin Manager to install its declared ffmpeg dependency.</span></td></tr>';
                 }
                 if (d.fpp_reachable === false) {
                     html += '<tr><td colspan="2" style="padding:8px;"><span class="text-warning">FPPD not reachable — live Now Playing unavailable, but live capture may still work if audio is being produced.</span></td></tr>';
