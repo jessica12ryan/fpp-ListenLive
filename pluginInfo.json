@@ -54,8 +54,7 @@
 				"BeagleBone 64",
 				"Armbian",
 				"Debian",
-				"Ubuntu",
-				"Fedora"
+				"Ubuntu"
 			],
 			"dependencies": {
 				"plugins": [],
