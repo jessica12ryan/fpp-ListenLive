@@ -304,6 +304,30 @@ namespace {
     rt_check(!\LLRuntimeTest\fppListenLiveHasMp3Data(str_repeat("\xFF\xFB", 100)),
              'probe requires at least 512 bytes before declaring success');
 
+    rt_case('capture diagnostics summary');
+    rt_check(function_exists('LLRuntimeTest\\fppListenLiveAudioEnvPrefix'),
+             'fppListenLiveAudioEnvPrefix() helper exists');
+    $envPrefix = (string)\LLRuntimeTest\fppListenLiveAudioEnvPrefix();
+    rt_check(strpos($envPrefix, 'sudo') === false,
+             'audio env helper never escalates privileges');
+    $summary = \LLRuntimeTest\fppListenLiveCaptureSummary(
+        ['source' => 'auto'],
+        [
+            'ffmpeg' => true, 'pipewire' => true, 'pulse' => true, 'alsa' => false,
+            'pipewire_sources' => ['a.monitor', 'b.monitor'], 'pulse_sources' => ['a.monitor'],
+            'active_monitors' => ['a.monitor'], 'alsa_devices' => [],
+            'runtime_env' => "XDG_RUNTIME_DIR='/run/pipewire-fpp'",
+        ],
+        [['cmd1', 'pipewire-pulse:a.monitor'], ['cmd2', 'alsa:hw:Loopback,1,0']]
+    );
+    rt_check($summary['source'] === 'auto' && $summary['pipewire'] === true &&
+             $summary['pipewire_sources'] === 2 && $summary['active_monitors'] === 1,
+             'capture summary reports backend counts');
+    rt_check($summary['candidates'] === ['pipewire-pulse:a.monitor', 'alsa:hw:Loopback,1,0'],
+             'capture summary preserves candidate labels');
+    rt_check(strpos($summary['runtime_env'], 'XDG_RUNTIME_DIR') !== false,
+             'capture summary includes runtime env for diagnostics');
+
     rt_case('global stream session cap');
     $registry = \LLRuntimeTest\fppListenLiveStreamSessionRegistryFile();
     $lock = $cacheDir . '/ll_stream_sessions.lock';

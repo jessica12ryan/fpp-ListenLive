@@ -88,5 +88,46 @@ if (!player.audio.loaded) fail('resumeNative did not reload the native element')
 if (!player.audio.played) fail('resumeNative did not start playback');
 if (player.reconnectAttempts !== 0) fail('resumeNative did not reset reconnect attempts');
 
+function extractMethod(marker) {
+  const start = php.indexOf(marker);
+  if (start < 0) fail('missing method: ' + marker.trim());
+  const endMarker = '\n    },';
+  const end = php.indexOf(endMarker, start);
+  if (end < 0) fail('unterminated method: ' + marker.trim());
+  let method = php.slice(start, end + endMarker.length).trim();
+  if (method.endsWith(',')) method = method.slice(0, -1);
+  return eval('({' + method + '})');
+}
+
+// Exact Web Audio is primary: /stream is only a bridge, so native stream
+// errors (503 JSON => NotSupportedError / media error 4) must be ignored
+// while exact is selected and has not fallen back.
+const exactPrimary = extractMethod('    exactAudioPrimary: function() {');
+const nativeBridge = extractMethod('    nativeIsBridge: function() {');
+const nativeError = extractMethod('    handleNativeStreamError: function(e) {');
+const uiPlayer = Object.assign({}, exactPrimary, nativeBridge, nativeError);
+global.llPlayer = uiPlayer;
+global.llExactAudio = { useAudio: true, fallbackActive: false };
+uiPlayer.isPlaying = true;
+uiPlayer.ignoringStreamErrors = false;
+let handledPlayErrors = 0;
+uiPlayer.handlePlayError = function () { handledPlayErrors++; };
+const origWarn = console.warn;
+console.warn = function () {};
+if (!uiPlayer.exactAudioPrimary()) fail('exact audio should be primary by default');
+if (!uiPlayer.nativeIsBridge()) fail('native stream must be a bridge while exact is primary, even before active is set');
+uiPlayer.handleNativeStreamError({ name: 'NotSupportedError', message: 'The operation is not supported.' });
+if (handledPlayErrors !== 0) fail('native 503 error surfaced while exact primary');
+global.llExactAudio.fallbackActive = true;
+if (uiPlayer.exactAudioPrimary()) fail('exact audio should not be primary after fallback');
+if (uiPlayer.nativeIsBridge()) fail('native stream must surface errors after exact fallback');
+uiPlayer.handleNativeStreamError({ name: 'NotSupportedError', message: 'The operation is not supported.' });
+if (handledPlayErrors !== 1) fail('native stream failure did not surface after exact fallback');
+global.llExactAudio.fallbackActive = false;
+global.llExactAudio.useAudio = false;
+uiPlayer.handleNativeStreamError({ name: 'NotSupportedError', message: 'The operation is not supported.' });
+if (handledPlayErrors !== 2) fail('native stream failure did not surface when exact is disabled');
+console.warn = origWarn;
+
 function fail(msg) { console.error('exact_audio_test: FAIL ' + msg); process.exit(1); }
 console.log('exact_audio_test: all checks passed');

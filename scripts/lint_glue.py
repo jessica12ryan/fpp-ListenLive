@@ -205,6 +205,23 @@ if "setsid" not in build_body or "nice" not in build_body or "-n 19" not in buil
     fail("fppListenLiveBuildFfmpegCommand() must run capture low-priority in its own process group")
 if "function fppListenLiveHasMp3Data" not in api:
     fail("api.php missing fppListenLiveHasMp3Data() probe helper")
+if "function fppListenLiveAudioEnvPrefix" not in api or "function fppListenLiveCaptureSummary" not in api:
+    fail("api.php missing PipeWire env/capture-summary helpers")
+det_start = api.find("function fppListenLiveDetectAudioSources(")
+det_end = api.find("\nfunction fppListenLiveGetFppStatus", det_start)
+det_body = api[det_start:det_end] if det_start >= 0 and det_end > det_start else ""
+if "$audioEnv" not in det_body or "pactl list short sources" not in det_body or "pactl list short sinks" not in det_body:
+    fail("fppListenLiveDetectAudioSources() must run pactl detection with the shared PipeWire/Pulse env")
+if "fppListenLiveAudioEnvPrefix()" not in build_body:
+    fail("fppListenLiveBuildFfmpegCommand() must use the shared PipeWire/Pulse env helper")
+if "Stream live capture failed for all candidates" not in api or "summary=" not in api:
+    fail("api.php stream failure log must include capture diagnostics summary")
+if not any(x in listen for x in ("exactAudioPrimary", "handleNativeStreamError", "markLive")):
+    fail("listen.php missing exact-primary native-stream error suppression helpers")
+if "llPlayer.exactAudioPrimary()" not in listen or "llPlayer.handleNativeStreamError" not in listen:
+    fail("listen.php must keep exact Web Audio primary over native /stream failures")
+if "llPlayer.markLive()" not in listen:
+    fail("listen.php exact engine must update player LIVE state when its first chunk is audible")
 test_start = api.find("function fppListenLiveTestEndpoint()")
 test_end = api.find("\nfunction fppListenLiveIconEndpoint", test_start)
 test_body = api[test_start:test_end] if test_start >= 0 and test_end > test_start else ""

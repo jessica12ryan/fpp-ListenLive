@@ -212,6 +212,43 @@ function fppListenLiveMediaDuration($media) {
     return $memo[$media] = $dur;
 }
 
+// Environment for PipeWire/PulseAudio capture and detection clients.
+// PHP-FPM workers often inherit no XDG_RUNTIME_DIR, so pactl/pw-* looked at
+// the wrong runtime and Auto capture found no monitors on FPP 10. Point every
+// client at the same PipeWire/Pulse socket the services use. Never escalates
+// privileges; these are client-only env assignments.
+function fppListenLiveAudioEnvPrefix() {
+    static $prefix = null;
+    if ($prefix !== null) return $prefix;
+    $prefix = '';
+    $runtime = '';
+    if (is_dir('/run/pipewire-fpp') || file_exists('/run/pipewire-fpp/pipewire-0')) {
+        $runtime = '/run/pipewire-fpp';
+    } else {
+        $envXdg = trim((string)@shell_exec('echo $XDG_RUNTIME_DIR 2>/dev/null'));
+        if ($envXdg !== '' && (is_dir($envXdg) || file_exists($envXdg))) {
+            $runtime = rtrim($envXdg, '/');
+        } elseif (is_dir('/run/user/1000')) {
+            $runtime = '/run/user/1000';
+        } elseif (is_dir('/run/user/512')) {
+            $runtime = '/run/user/512';
+        }
+    }
+    if ($runtime === '' || !preg_match('#^/[A-Za-z0-9._/-]+$#', $runtime)) return $prefix;
+    $prefix .= 'XDG_RUNTIME_DIR=' . escapeshellarg($runtime) . ' ';
+    $prefix .= 'PIPEWIRE_RUNTIME_DIR=' . escapeshellarg($runtime) . ' ';
+    if (file_exists($runtime . '/pipewire-0')) {
+        $prefix .= 'PIPEWIRE_REMOTE=' . escapeshellarg($runtime . '/pipewire-0') . ' ';
+    }
+    $pulseSock = $runtime . '/pulse/native';
+    if (file_exists($pulseSock)) {
+        $prefix .= 'PULSE_SERVER=' . escapeshellarg('unix:' . $pulseSock) . ' ';
+    } elseif (file_exists('/run/pulse/native')) {
+        $prefix .= 'PULSE_SERVER=' . escapeshellarg('unix:/run/pulse/native') . ' ';
+    }
+    return $prefix;
+}
+
 function fppListenLiveDetectAudioSources($forceRefresh = false) {
     // Memoized per request: detection shells out ~10x (ffmpeg, pactl,
     // arecord, pw-cli...) plus up to 6 HTTP probes. /stream calls it 3x and
@@ -225,7 +262,7 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
     // every poll starves the PCM chunk ffmpeg processes on a Pi. A short TTL
     // keeps the UI honest without the constant shell-out storm.
     $cacheFile = fppListenLiveGetCacheDir() . '/ll_detection.json';
-    $cacheVersion = 4;
+    $cacheVersion = 5;
     if (!$forceRefresh && is_readable($cacheFile)) {
         $age = time() - (int)@filemtime($cacheFile);
         if ($age >= 0 && $age < 60) {
@@ -237,6 +274,7 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
             }
         }
     }
+    $audioEnv = fppListenLiveAudioEnvPrefix();
     $result = [
         'ffmpeg' => false,
         'ffmpeg_path' => '',
@@ -248,6 +286,7 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
         'pipewire_sources' => [],
         'alsa' => false,
         'alsa_devices' => [],
+        'runtime_env' => trim($audioEnv),
         'liveAvailable' => false
     ];
     $ffmpeg = fppListenLiveFindFfmpeg();
@@ -304,8 +343,10 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
                     if (is_string($item)) $result['pipewire_sources'][] = $item;
                     elseif (is_array($item) && isset($item['name'])) {
                         $result['pipewire_sources'][] = $item['name'];
-                        // A sink implies its .monitor source for capture
-                        if (strpos($url, '/sinks') !== false && strpos($item['name'], '.monitor') === false) {
+                        // Sinks and FPP combine groups imply their .monitor
+                        // source for capture (fpp_group_default.monitor).
+                        if ((strpos($url, '/sinks') !== false || strpos($url, '/groups') !== false) &&
+                            strpos($item['name'], '.monitor') === false) {
                             $result['pipewire_sources'][] = $item['name'] . '.monitor';
                         }
                     }
@@ -322,19 +363,19 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
             $result['pipewire'] = true;
         }
         // pactl info will say PipeWire when pipewire-pulse is active
-        $info = @shell_exec('pactl info 2>&1');
+        $info = @shell_exec($audioEnv . 'pactl info 2>&1');
         if ($info && stripos($info, 'PipeWire') !== false) {
             $result['pipewire'] = true;
             $result['pulse'] = true; // pipewire-pulse provides pulse compat
         }
         // wpctl status or pw-cli
-        $wpctl = trim(@shell_exec('wpctl status 2>&1 | head -20') ?? '');
+        $wpctl = trim(@shell_exec($audioEnv . 'wpctl status 2>&1 | head -20') ?? '');
         if ($wpctl && stripos($wpctl, 'PipeWire') !== false) {
             $result['pipewire'] = true;
         }
     }
     // Pulse (pipewire-pulse or real pulse)
-    $pactl = trim(@shell_exec('pactl list short sources 2>/dev/null') ?? '');
+    $pactl = trim(@shell_exec($audioEnv . 'pactl list short sources 2>/dev/null') ?? '');
     if ($pactl !== '') {
         $result['pulse'] = true;
         foreach (explode("\n", $pactl) as $line) {
@@ -350,7 +391,7 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
         // Prefer monitors of sinks that are currently RUNNING, then the
         // default sink's monitor. This keeps the bounded probe from spending
         // its budget on dead sinks before reaching the live output.
-        $sinks = trim(@shell_exec('pactl list short sinks 2>/dev/null') ?? '');
+        $sinks = trim(@shell_exec($audioEnv . 'pactl list short sinks 2>/dev/null') ?? '');
         if ($sinks !== '') {
             foreach (explode("\n", $sinks) as $line) {
                 $parts = preg_split('/\s+/', trim($line));
@@ -359,19 +400,19 @@ function fppListenLiveDetectAudioSources($forceRefresh = false) {
                 if ($state === 'RUNNING') $result['active_monitors'][] = $parts[1] . '.monitor';
             }
         }
-        $defaultSink = trim(@shell_exec('pactl get-default-sink 2>/dev/null') ?? '');
+        $defaultSink = trim(@shell_exec($audioEnv . 'pactl get-default-sink 2>/dev/null') ?? '');
         if ($defaultSink !== '') $result['active_monitors'][] = $defaultSink . '.monitor';
         $result['active_monitors'] = array_values(array_unique($result['active_monitors']));
     } else {
         // Check if pulse is running via pactl info
-        $info = @shell_exec('pactl info 2>&1');
+        $info = @shell_exec($audioEnv . 'pactl info 2>&1');
         if ($info && strpos($info, 'Server String') !== false) {
             $result['pulse'] = true;
         }
     }
     // Also try pw-cli dump for pipewire sources if still empty
     if ($result['pipewire'] && empty($result['pipewire_sources'])) {
-        $dump = @shell_exec('pw-dump 2>/dev/null | grep -o "\"name\":[^,]*\.monitor[^,]*" | head -5');
+        $dump = @shell_exec($audioEnv . 'pw-dump 2>/dev/null | grep -o "\"name\":[^,]*\.monitor[^,]*" | head -5');
         if ($dump) {
             foreach (explode("\n", $dump) as $line) {
                 if (preg_match('/"name":\s*"([^"]+\.monitor[^"]*)"/', $line, $m)) {
@@ -759,27 +800,9 @@ function fppListenLiveBuildFfmpegCommand($settings, $detection) {
     // Build ordered attempts — prioritize PipeWire (FPP 10), then Pulse, then ALSA.
     $attempts = [];
 
-     // Helper to wrap ffmpeg with environment for pipewire/pulse socket access
-    // FPP runs as user 'fpp', apache/php-fpm also as 'fpp', but ensure XDG_RUNTIME_DIR and PIPEWIRE_REMOTE
-    $envPrefix = '';
-    // FPP 10 uses system-wide PipeWire at /run/pipewire-fpp — use it explicitly
-    if (is_dir('/run/pipewire-fpp') || file_exists('/run/pipewire-fpp/pipewire-0')) {
-        $envPrefix = 'PIPEWIRE_REMOTE=/run/pipewire-fpp/pipewire-0 PIPEWIRE_RUNTIME_DIR=/run/pipewire-fpp ';
-        // Set XDG_RUNTIME_DIR only when running as root (unusual: the web server
-        // normally runs as fpp). Never elevate privileges to capture audio.
-        if (trim(@shell_exec('whoami 2>/dev/null') ?? '') === 'root') {
-            $envPrefix .= 'XDG_RUNTIME_DIR=/run/pipewire-fpp ';
-        }
-    } else {
-        $xdg = trim(@shell_exec('echo $XDG_RUNTIME_DIR 2>/dev/null') ?? '');
-        if ($xdg === '') {
-            if (is_dir('/run/user/1000')) $envPrefix = 'XDG_RUNTIME_DIR=/run/user/1000 ';
-            elseif (is_dir('/run/user/512')) $envPrefix = 'XDG_RUNTIME_DIR=/run/user/512 ';
-        }
-        if (file_exists('/run/user/1000/pipewire-0')) {
-            $envPrefix .= 'PIPEWIRE_REMOTE=/run/user/1000/pipewire-0 ';
-        }
-    }
+    // Same runtime env as detection: PipeWire/Pulse clients work even when
+    // PHP-FPM inherited no XDG_RUNTIME_DIR. Never escalates privileges.
+    $envPrefix = fppListenLiveAudioEnvPrefix();
     // Run as the FPP user (php-fpm/apache already runs as fpp); do not escalate via sudo (§6.2, §14 privilege)
     $sudoPrefix = '';
     $sudoRootPrefix = '';
@@ -878,6 +901,23 @@ function fppListenLiveBuildFfmpegCommand($settings, $detection) {
         $cmds[] = [$prefix . '/bin/sh -c ' . escapeshellarg($cmd), $a[1]];
     }
     return $cmds;
+}
+
+// Compact, privacy-neutral summary for logs/diagnostics when capture fails.
+function fppListenLiveCaptureSummary($settings, $detection, $cmds) {
+    return [
+        'source' => (string)($settings['source'] ?? 'auto'),
+        'ffmpeg' => !empty($detection['ffmpeg']),
+        'pipewire' => !empty($detection['pipewire']),
+        'pulse' => !empty($detection['pulse']),
+        'alsa' => !empty($detection['alsa']),
+        'pipewire_sources' => count($detection['pipewire_sources'] ?? []),
+        'pulse_sources' => count($detection['pulse_sources'] ?? []),
+        'active_monitors' => count($detection['active_monitors'] ?? []),
+        'alsa_devices' => count($detection['alsa_devices'] ?? []),
+        'runtime_env' => (string)($detection['runtime_env'] ?? ''),
+        'candidates' => array_map(fn($c) => $c[1], $cmds),
+    ];
 }
 
 // Validate that the first buffered bytes look like MPEG audio (raw MP3 frame
@@ -1105,6 +1145,7 @@ function fppListenLiveDiagnosticsEndpoint() {
     return fppListenLiveJson([
         'success' => true,
         'detection' => $detection,
+        'capture_summary' => fppListenLiveCaptureSummary($settings, $detection, $cmds),
         'settings' => $settings,
         'ffmpeg_commands' => array_map(fn($c) => $c[1] . ' => ' . $c[0], $cmds),
         'fpp_reachable' => $fppStatus !== null,
@@ -1317,7 +1358,8 @@ function fppListenLiveStreamEndpoint() {
     }
 
     // Live capture failed for all candidates — nothing is streamable right now.
-    fppListenLiveLog('Stream live capture failed for all candidates — no live source, stream unavailable');
+    $summary = fppListenLiveCaptureSummary($settings, $detection, $cmds);
+    fppListenLiveLog('Stream live capture failed for all candidates — no live source, stream unavailable summary=' . json_encode($summary, JSON_UNESCAPED_SLASHES));
     header('HTTP/1.1 503 Service Unavailable');
     header('Content-Type: application/json');
     $hint = 'Live capture failed. Tried: ' . implode(', ', array_map(fn($c)=>$c[1], $cmds));
