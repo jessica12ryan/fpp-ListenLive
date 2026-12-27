@@ -3,7 +3,7 @@
 
 <h4>Fields (each value has ? help to its right, matching FPP Settings)</h4>
 <ul>
-    <li><b>Enable Live Streaming</b> (checkbox) — Master on/off. When disabled, <code>api/plugin/fpp-ListenLive/stream</code> returns HTTP 503.</li>
+    <li><b>Enable Live Streaming</b> (checkbox) — Master on/off. When disabled, <code>api/plugin/fpp-ListenLive/stream</code> and <code>/media</code> return HTTP 503.</li>
     <li><b>Audio Source</b> (select) — How the live MP3 stream obtains audio. <b>Auto</b> (recommended) uses only monitor/loopback sources: PipeWire/PulseAudio monitor first, then ALSA loopback. Choose <b>PulseAudio</b> or <b>ALSA</b> to force a backend and honor the source/device below — those explicit choices can capture a physical microphone or line-in input. This does not affect the exact Web Audio path.</li>
     <li><b>Pulse Source</b> (text) — PipeWire/PulseAudio source to capture. Use <code>auto</code> with Auto mode to select only monitors (prefers the FPP group monitor, which carries the full show mix). Entering a specific source with PulseAudio mode selects it explicitly and may capture a physical mic or line input. Detected sources are listed below the form.</li>
     <li><b>ALSA Device</b> (text) — ALSA capture device. Auto mode uses ALSA loopback only (<code>hw:Loopback,1,0</code>). Explicit ALSA mode honors this device, e.g. <code>default</code>, <code>hw:0,0</code>, or <code>plughw:0,0</code>, which may be a physical microphone or line input. Detected devices are listed below.</li>
@@ -19,6 +19,6 @@
 </ul>
 
 <h4>Exact sync and the raw stream</h4>
-<p>Enable <b>MultiSync</b> in FPP Settings → MultiSync for exact timing across players and remotes. The Listen page fetches multi-second raw PCM blocks and slices them into 0.5 s AudioBuffers scheduled with Web Audio; if that fails repeatedly it falls back to the live <code>audio/mpeg</code> stream, clearly labeled <b>best-effort / NOT frame-exact</b>. Audio is captured on the FPP host and streamed on the LAN only, and is never stored. The plugin sends nothing off-box itself; a configured internet-radio URL from BackgroundMusic/AfterHours may be fetched/proxied only when selected for playback.</p>
+<p>Enable <b>MultiSync</b> in FPP Settings → MultiSync for exact timing across players and remotes. The Listen page fetches multi-second raw PCM blocks and slices them into 0.5 s AudioBuffers scheduled with Web Audio; if that fails repeatedly it falls back to the live <code>audio/mpeg</code> stream, clearly labeled <b>best-effort / NOT frame-exact</b>. Audio and media are streamed on the LAN only and are never stored. The live fallback captures audio on the FPP host; exact sync streams FPP's current media file. The plugin sends nothing off-box itself.</p>
 
 <p>Press <b>F1</b> again to close. See also the tabs <b>Listen</b> (player), <b>Status</b> (live diagnostics), and <b>Help</b> for the full guide.</p>

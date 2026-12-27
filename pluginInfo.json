@@ -11,7 +11,7 @@
 	"iconURL": "https://raw.githubusercontent.com/jessica12ryan/fpp-ListenLive/main/icon.png",
 	"releaseNotesStyle": "gitHistory",
 	"privacy": {
-		"summary": "Streams FPP's live audio to browsers on your LAN from a monitor/loopback or an explicitly selected device (which may be a microphone). Nothing is stored or sent off-box.",
+		"summary": "Exact sync plays FPP's current media file in browsers on your LAN; the live fallback streams FPP's audio output from a monitor/loopback or an explicitly selected device (which may be a microphone). Nothing is stored or sent off-box.",
 		"sends": [],
 		"collects": [],
 		"sensors": [
@@ -25,14 +25,10 @@
 			{
 				"kind": "core-settings",
 				"what": "Sets FPP's restartFlag on install/uninstall so fppd reloads the native sync plugin"
-			},
-			{
-				"kind": "download",
-				"what": "Installs FFmpeg from the OS apt package source as the declared ffmpeg dependency"
 			}
 		],
 		"closedCode": false,
-		"other": "Camera access: none; the browser never requests camera or microphone permission. On the host, live capture uses FFmpeg with a PipeWire/PulseAudio monitor, an ALSA loopback, or a PulseAudio/ALSA device explicitly selected in Config, which may be a physical microphone or line-in input. Captured audio streams only to browsers on your LAN and is never written to disk. Settings are stored by FPP in <mediadir>/config/plugin.fpp-ListenLive; logs go to <mediadir>/logs/plugin-fpp-ListenLive.log. Your browser keeps volume and Exact-sync toggle preferences in localStorage; mute is never saved."
+		"other": "Camera access: none; the browser never requests camera or microphone permission. Exact sync reads FPP's current media file from the media tree and streams PCM chunks only to browsers on your LAN. The live fallback uses FFmpeg with a PipeWire/PulseAudio monitor, an ALSA loopback, or a PulseAudio/ALSA device explicitly selected in Config, which may be a physical microphone or line-in input. Audio and media stream only to browsers on your LAN and are never written to disk. Settings are stored by FPP in <mediadir>/config/plugin.fpp-ListenLive; logs go to <mediadir>/logs/plugin-fpp-ListenLive.log. Your browser keeps volume and Exact-sync toggle preferences in localStorage; mute is never saved."
 	},
 	"versions": [
 		{
@@ -47,8 +43,7 @@
 				"BeagleBone 64",
 				"Armbian",
 				"Debian",
-				"Ubuntu",
-				"Fedora"
+				"Ubuntu"
 			],
 			"dependencies": {
 				"plugins": [],

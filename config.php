@@ -22,12 +22,17 @@ $showLogsTab = $uiLevel >= 1;
 $showDevTab = $uiLevel >= 3;
 ?>
 <style>
-@media only screen and (max-width: 480px) {
+#ll_test_result { max-width: 100%; overflow-x: auto; }
+#ll_test_result table { width: 100% !important; max-width: 100%; table-layout: fixed; }
+#ll_test_result td { overflow-wrap: anywhere; word-break: break-word; }
+@media only screen and (max-width: 600px) {
     fieldset { padding: 5px !important; }
-    table { width: 100%; table-layout: fixed; word-wrap: break-word; }
-    td { display: block; width: 100% !important; box-sizing: border-box; }
-    input[type="text"], select { width: 100% !important; box-sizing: border-box; }
+    table { width: 100% !important; max-width: 100%; table-layout: fixed; word-wrap: break-word; overflow-wrap: anywhere; }
+    td { display: block; width: 100% !important; box-sizing: border-box; overflow-wrap: anywhere; }
+    #ll_test_result td { display: block; width: 100% !important; }
+    input[type="text"], select { width: 100% !important; max-width: 100%; box-sizing: border-box; }
     input.buttons { width: 100%; margin-bottom: 4px; box-sizing: border-box; }
+    code { overflow-wrap: anywhere; word-break: break-word; }
 }
 </style>
 
@@ -42,7 +47,7 @@ $showDevTab = $uiLevel >= 3;
                     <td style="padding: 4px;"><b>Enable Live Streaming:</b></td>
                     <td style="padding: 4px;">
                         <input type="checkbox" id="ll_enabled" <?php echo !empty($llSettings['enabled']) ? 'checked' : ''; ?>>
-                        <span id="ll_enabled_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="When enabled, FPP captures its live audio output and streams it to your browser via api/plugin/fpp-ListenLive/stream as audio/mpeg. When disabled, that endpoint returns HTTP 503 Service Unavailable and the player shows &quot;Listen Live is disabled.&quot;"><img id="ll_enabled_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
+                        <span id="ll_enabled_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="When enabled, Exact sync plays FPP's current media file via api/plugin/fpp-ListenLive/media, and the best-effort live fallback captures FPP's audio output via api/plugin/fpp-ListenLive/stream as audio/mpeg. When disabled, both endpoints return HTTP 503 Service Unavailable and the player shows &quot;Listen Live is disabled.&quot;"><img id="ll_enabled_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
                     </td>
                 </tr>
                 <tr>
@@ -53,7 +58,7 @@ $showDevTab = $uiLevel >= 3;
                             <option value="pulse" <?php echo ($llSettings['source']==='pulse'?'selected':''); ?>>PulseAudio (monitors or explicit source)</option>
                             <option value="alsa" <?php echo ($llSettings['source']==='alsa'?'selected':''); ?>>ALSA (loopback or explicit device)</option>
                         </select>
-                        <span id="ll_source_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="How FPP&#39;s audio is captured live. Auto (recommended) uses only monitor/loopback sources — an exact copy of what the audience hears, including sequences, media and effects. Explicit PulseAudio or ALSA modes use the device entered below; that device may be a physical microphone or line-in input."><img id="ll_source_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
+                        <span id="ll_source_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="How FPP&#39;s live fallback captures audio. Exact sync instead plays media files from FPP&#39;s media tree directly. Auto (recommended) uses only monitor/loopback sources — an exact copy of what the audience hears, including sequences, media and effects. Explicit PulseAudio or ALSA modes use the device entered below; that device may be a physical microphone or line-in input."><img id="ll_source_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
                         <div class="text-warning" style="font-size:12px; margin-top:4px;">Warning: explicit PulseAudio/ALSA device selections can capture a physical microphone or line-in input. Auto mode uses monitors/loopbacks only.</div>
                     </td>
                 </tr>
@@ -127,15 +132,15 @@ $showDevTab = $uiLevel >= 3;
     <fieldset class="border p-3">
         <legend>How Audio Capture Works</legend>
         <div class="p-3">
-            <p>Listen Live always captures FPP's live audio output. The Web Audio path fetches raw PCM blocks from FPP's media tree and is frame-locked to MultiSync; the live MP3 stream is obtained this way:</p>
+            <p><b>Exact sync</b> (primary) fetches raw PCM blocks from FPP's media tree and is frame-locked to MultiSync. If blocks fail repeatedly, the player falls back to the best-effort live MP3 stream, which captures FPP's audio output using the selected source:</p>
             <ul>
                 <li><b>Auto (recommended):</b> captures only monitor/loopback sources. On FPP 10 with PipeWire this prefers <code>fpp_group_default.monitor</code> — an exact copy of what the audience hears, including sequences + media + effects.</li>
                 <li><b>PulseAudio:</b> in Auto mode uses Pulse monitor/loopback sources only. Explicit Pulse mode honors the source entered above and may target a physical microphone or line input.</li>
                 <li><b>ALSA:</b> in Auto mode uses only an ALSA loopback device (<code>snd-aloop</code>). Explicit ALSA mode uses the selected device, which may be a physical microphone or line input.</li>
             </ul>
             <p class="text-secondary" style="font-size:13px;">
-                The live stream is served as <code>audio/mpeg</code> at <code>api/plugin/fpp-ListenLive/stream</code> and played with a standard HTML5 &lt;audio&gt; element — no extra ports or Icecast server required. Up to 4 active playback sessions are allowed globally.
-                For best results, keep the browser tab on the same LAN as FPP. The exact path adds ~0.5 s of audible latency; the live stream has unmeasured browser/network buffering.
+                The live fallback is served as <code>audio/mpeg</code> at <code>api/plugin/fpp-ListenLive/stream</code> and played with a standard HTML5 &lt;audio&gt; element — no extra ports or Icecast server required. Up to 4 active playback requests (live streams and exact-sync media fetches) are allowed globally.
+                For best results, keep the browser tab on the same LAN as FPP. The exact path adds ~0.5 s of audible latency; the live fallback has unmeasured browser/network buffering.
             </p>
         </div>
     </fieldset>

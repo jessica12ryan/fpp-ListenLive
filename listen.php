@@ -1003,6 +1003,14 @@ var llPlayer = {
         return !!(llPlayer.isPlaying && llPlayer.exactAudioPrimary() &&
                   !llPlayer.ignoringStreamErrors);
     },
+    // Dynamic LIVE status: Exact sync plays the current media file; the native
+    // <audio> path is the best-effort live fallback capture.
+    streamingStatusHtml: function() {
+        if (llPlayer.exactAudioPrimary()) {
+            return '<span class="text-success">● Streaming media (exact sync)</span>';
+        }
+        return '<span class="text-success">● Streaming live audio (best-effort fallback)</span>';
+    },
     // Single UI transition to LIVE, shared by native playback events and the
     // Web Audio engine when its first scheduled chunk becomes audible.
     markLive: function() {
@@ -1027,7 +1035,7 @@ var llPlayer = {
         $('#ll_wave').removeClass('paused');
         $('#ll_btn_play').val('❚❚ Pause');
         $('#ll_btn_play').attr('onclick', 'llPlayer.pause();');
-        $('#ll_status_text').html('<span class="text-success">● Streaming live audio</span>');
+        $('#ll_status_text').html(llPlayer.streamingStatusHtml());
     },
     syncNativeMute: function() {
         if (!llPlayer.audio) return;
@@ -1236,15 +1244,15 @@ var llPlayer = {
                     var hint = '';
                     var isIdle = !d.fallback_media || (!d.fallback_media.path && !d.fallback_media.streamUrl);
                     if (isIdle) {
-                        hint = ' — FPP is idle (no media playing). Start a playlist — live capture will be available when audio is playing.';
+                        hint = ' — FPP is idle (no media playing). Start a playlist — playback will be available when audio is playing.';
                     } else if (!d.detection || !d.detection.ffmpeg) {
                         hint = ' — ffmpeg missing';
                     } else if (!d.detection.pipewire && !d.detection.pulse && !d.detection.alsa) {
                         hint = ' — no capture devices detected. Check Diagnostics and FPP Audio settings (PipeWire/Pulse).';
                     } else if (d.detection && !d.detection.liveAvailable) {
-                        hint = ' — live capture not available. Ensure FPP audio is playing and PipeWire/Pulse monitor is accessible.';
+                        hint = ' — live fallback not available. Ensure FPP audio is playing and the PipeWire/Pulse monitor is accessible.';
                     } else {
-                        hint = ' — live capture failed, check logs for ffmpeg stderr';
+                        hint = ' — live fallback capture failed, check logs for ffmpeg stderr';
                     }
                     $('#ll_status_text').html('<span class="text-danger">' + escHtml(msg) + hint + '</span> <span class="text-secondary" style="font-size:12px;">Check Diagnostics & Logs tabs. Will retry...</span>');
                 },
@@ -1297,7 +1305,7 @@ var llPlayer = {
             clearTimeout(llPlayer.stalledTimer);
             clearTimeout(llPlayer.waitingTimer);
             if ($('#ll_status_text').text().indexOf('Buffering') !== -1 && llPlayer.isPlaying) {
-                $('#ll_status_text').html('<span class="text-success">● Streaming live audio</span>');
+                $('#ll_status_text').html(llPlayer.streamingStatusHtml());
             }
         });
         llPlayer.audio.addEventListener('progress', function() {
@@ -1659,7 +1667,7 @@ var llPlayer = {
                     }
                 }
                 // Now playing — also check background/after-hours when FPP idle for display only
-                // (stream is live capture only, but UI should still show background track when FPP idle)
+                // (exact sync plays FPP's current media; the live fallback captures FPP's output)
                 var rawPlaylist = s.current_playlist;
                 var playlistStr = '';
                 if (typeof rawPlaylist === 'string') playlistStr = rawPlaylist;
@@ -1682,7 +1690,7 @@ var llPlayer = {
                     !llPlayer.autoPlayBlocked && !llPlayer.reconnecting) {
                     llPlayer.autoPlay();
                 }
-                // Background/after-hours for UI badge only (stream is live capture, not file)
+                // Background/after-hours for UI badge/display (exact sync uses FPP media; live fallback captures output)
                 // isBackgroundPlaying already set from background_status/afterhours_status above
                 if (!media || media === 'false' || media === '') {
                     $('#ll_nowplaying').html('<span class="text-secondary">Nothing playing — FPP is idle</span>');
@@ -1781,7 +1789,7 @@ var llPlayer = {
                 if (mediaChanged) {
                     llPlayer.lastMediaAnnouncedAtMono = llClock.monotonicMs();
                     if (llExact.useExact && llPlayer.isPlaying) {
-                        // Reset exact anchors on track change (live capture)
+                        // Reset exact anchors on track change (exact media playback)
                         llExact.stop();
                         setTimeout(function(){ if (llPlayer.isPlaying) llExact.start(); }, 250);
                     }
@@ -1789,7 +1797,7 @@ var llPlayer = {
                 // Track the media key so the next poll can detect a track change.
                 llPlayer.lastMedia = currentMediaKey;
 
-                // Drift correction is disabled — live capture is gapless.
+                // Drift correction is disabled — exact scheduling and live fallback are gapless.
                 // Clear the display drift trackers whenever playback stops.
                 if (!llPlayer.isPlaying) {
                     llPlayer.streamStartElapsed = null;
@@ -1798,7 +1806,7 @@ var llPlayer = {
                 }
 
                 if (!fppdReachable && !llPlayer.isPlaying && !isBackgroundPlaying) {
-                    $('#ll_nowplaying').html('<span class="text-warning">FPPD not reachable — live capture still works, but Now Playing is unavailable. Check FPPD is running.</span>');
+                    $('#ll_nowplaying').html('<span class="text-warning">FPPD not reachable — live fallback may still work, but Now Playing and exact sync are unavailable. Check FPPD is running.</span>');
                 }
 
                 if (llPlayer.trackChangePending) {
@@ -1806,10 +1814,10 @@ var llPlayer = {
                 } else if (!settings.enabled) {
                     $('#ll_status_text').html('<span class="text-danger">Plugin disabled — enable in Config tab</span>');
                 } else if (llPlayer.isPlaying) {
-                    $('#ll_status_text').html('<span class="text-success">● Streaming live audio</span>' + (fppdReachable ? '' : ' <span class="text-warning" style="font-size:12px;">(FPPD unreachable)</span>') + (isBackgroundPlaying ? ' <span class="text-secondary" style="font-size:12px;">(background)</span>' : ''));
+                    $('#ll_status_text').html(llPlayer.streamingStatusHtml() + (fppdReachable ? '' : ' <span class="text-warning" style="font-size:12px;">(FPPD unreachable)</span>') + (isBackgroundPlaying ? ' <span class="text-secondary" style="font-size:12px;">(background)</span>' : ''));
                 } else {
                     if (!fppdReachable && !isBackgroundPlaying) {
-                        $('#ll_status_text').html('<span class="text-warning">FPPD not reachable — click Play to try live capture anyway (Now Playing unavailable)</span>');
+                        $('#ll_status_text').html('<span class="text-warning">FPPD not reachable — click Play to try the live fallback anyway (Now Playing unavailable)</span>');
                     } else if (isBackgroundPlaying) {
                         $('#ll_status_text').html('<span class="text-success">Background music active — click Play to listen</span>');
                     } else if (isPlaying) {
@@ -1842,24 +1850,24 @@ var llPlayer = {
             success: function(d) {
                 var det = d.detection || {};
                 var html = '<table class="fppTable" style="width:auto;">';
-                html += '<tr><td style="padding:4px;"><b>FFmpeg:</b></td><td style="padding:4px;">' + (det.ffmpeg ? '<span class="text-success">Yes</span> (' + escHtml(det.ffmpeg_path) + (det.ffmpeg_pipewire ? ', pipewire demuxer' : '') + ')' : '<span class="text-danger">Not found</span> — install ffmpeg') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="Whether FFmpeg binary was found and its path. PipeWire demuxer indicates FFmpeg supports pipewire input. Required for live capture."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
-                html += '<tr><td style="padding:4px;"><b>PipeWire:</b></td><td style="padding:4px;">' + (det.pipewire ? '<span class="text-success">Available</span>' : '<span class="text-secondary">Not detected</span>') + (det.pipewire_sources && det.pipewire_sources.length ? ' <span class="text-secondary">(' + escHtml(det.pipewire_sources.slice(0,2).join(', ')) + ')</span>' : '') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="PipeWire availability on FPP 10. Preferred for exact capture via fpp_group_default.monitor. Lists detected monitor sources."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
+                html += '<tr><td style="padding:4px;"><b>FFmpeg:</b></td><td style="padding:4px;">' + (det.ffmpeg ? '<span class="text-success">Yes</span> (' + escHtml(det.ffmpeg_path) + (det.ffmpeg_pipewire ? ', pipewire demuxer' : '') + ')' : '<span class="text-danger">Not found</span> — install ffmpeg') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="Whether FFmpeg binary was found and its path. Required for live fallback capture and exact-sync PCM chunk transcodes."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
+                html += '<tr><td style="padding:4px;"><b>PipeWire:</b></td><td style="padding:4px;">' + (det.pipewire ? '<span class="text-success">Available</span>' : '<span class="text-secondary">Not detected</span>') + (det.pipewire_sources && det.pipewire_sources.length ? ' <span class="text-secondary">(' + escHtml(det.pipewire_sources.slice(0,2).join(', ')) + ')</span>' : '') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="PipeWire availability on FPP 10. Used for live fallback capture; Auto prefers fpp_group_default.monitor. Lists detected monitor sources."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
                 html += '<tr><td style="padding:4px;"><b>PulseAudio:</b></td><td style="padding:4px;">' + (det.pulse ? '<span class="text-success">Available</span> <span class="text-secondary">(pipewire-pulse compat)</span>' : '<span class="text-secondary">Not detected</span>') + (det.pulse_sources && det.pulse_sources.length ? ' <span class="text-secondary">(' + escHtml(det.pulse_sources.slice(0,2).join(', ')) + ')</span>' : '') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="PulseAudio (pipewire-pulse compatibility) availability and detected sources. Auto mode uses .monitor sources for exact copy of output."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
                 html += '<tr><td style="padding:4px;"><b>ALSA:</b></td><td style="padding:4px;">' + (det.alsa ? '<span class="text-success">Available</span>' : '<span class="text-secondary">Not detected</span>') + (det.alsa_devices && det.alsa_devices.length ? ' <span class="text-secondary">(' + escHtml(det.alsa_devices.slice(0,2).join(', ')) + ')</span>' : '') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="ALSA availability and devices (default, hw:0,0 etc). Used when Pulse not available or for direct hardware capture."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
-                // Detected media is reported for display/diagnostics only; the
-                // stream endpoint always captures live audio.
+                // Detected media is reported for display/diagnostics only; Exact
+                // sync uses FPP's current media file, and /stream is the live fallback.
                 if (d.fallback_media) {
                     var fm = d.fallback_media;
-                    html += '<tr><td style="padding:4px;"><b>Detected media (display only):</b></td><td style="padding:4px;">' + escHtml(fm.type + ': ' + fm.media) + (fm.path ? ' <span class="text-secondary">(' + escHtml(fm.path) + ')</span>' : ' <span class="text-secondary">(file not found — live capture only)</span>') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="Detected media from FPP status, BackgroundMusic, or AfterHours. Display only — live capture streams the live mix, not this file."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
+                    html += '<tr><td style="padding:4px;"><b>Detected media (display only):</b></td><td style="padding:4px;">' + escHtml(fm.type + ': ' + fm.media) + (fm.path ? ' <span class="text-secondary">(' + escHtml(fm.path) + ')</span>' : ' <span class="text-secondary">(file not found for exact sync; live fallback available)</span>') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="Detected media from FPP status, BackgroundMusic, or AfterHours. Display only — exact sync plays FPP\'s current media when available; the live fallback captures FPP\'s audio output."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
                 }
-                if (d.background_status) html += '<tr><td style="padding:4px;"><b>BackgroundMusic:</b></td><td style="padding:4px;"><span class="text-success">Plugin responding</span> <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="BackgroundMusic plugin responded to status check. Plays during idle and is included in live capture via PipeWire."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
-                if (d.afterhours_status) html += '<tr><td style="padding:4px;"><b>AfterHours:</b></td><td style="padding:4px;"><span class="text-success">Plugin responding</span> <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="AfterHours plugin responded to status check. Its stream metadata is shown for status display when FPP is idle; live capture streams the FPP audio output."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
+                if (d.background_status) html += '<tr><td style="padding:4px;"><b>BackgroundMusic:</b></td><td style="padding:4px;"><span class="text-success">Plugin responding</span> <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="BackgroundMusic plugin responded to status check. Plays during idle and is included in live fallback capture via PipeWire."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
+                if (d.afterhours_status) html += '<tr><td style="padding:4px;"><b>AfterHours:</b></td><td style="padding:4px;"><span class="text-success">Plugin responding</span> <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="AfterHours plugin responded to status check. Its stream metadata is shown for status display when FPP is idle; the live fallback streams FPP audio output."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
                 html += '<tr><td style="padding:4px;"><b>Stream URL:</b></td><td style="padding:4px;"><code>api/plugin/fpp-ListenLive/stream</code> <a href="api/plugin/fpp-ListenLive/stream" target="_blank" style="margin-left:8px;">Open directly</a></td></tr>';
                 if (!det.ffmpeg) {
-                    html += '<tr><td colspan="2" style="padding:8px;"><span class="text-warning">FFmpeg is required for live capture. Reinstall the plugin via the FPP Plugin Manager to install its declared ffmpeg dependency.</span></td></tr>';
+                    html += '<tr><td colspan="2" style="padding:8px;"><span class="text-warning">FFmpeg is required for live fallback capture and exact-sync chunk transcodes. Reinstall the plugin via the FPP Plugin Manager to install its declared ffmpeg dependency.</span></td></tr>';
                 }
                 if (d.fpp_reachable === false) {
-                    html += '<tr><td colspan="2" style="padding:8px;"><span class="text-warning">FPPD not reachable — live Now Playing unavailable, but live capture may still work if audio is being produced.</span></td></tr>';
+                    html += '<tr><td colspan="2" style="padding:8px;"><span class="text-warning">FPPD not reachable — live Now Playing and exact sync unavailable, but live fallback may still work if audio is being produced.</span></td></tr>';
                 }
                 html += '</table>';
                 $('#ll_stream_info').html(html);

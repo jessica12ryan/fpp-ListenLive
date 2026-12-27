@@ -97,4 +97,4 @@ elif [ -f "/opt/fpp/scripts/common" ]; then
 fi
 
 echo "fpp-ListenLive: Plugin installed successfully."
-echo "fpp-ListenLive: Go to Content Setup -> Listen Live to start listening."
+echo "fpp-ListenLive: Go to Status/Control → Listen Live to start listening."

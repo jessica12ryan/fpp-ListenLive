@@ -26,7 +26,7 @@
 </ul>
 
 <h4>How It Works</h4>
-<p>The Listen page reads <code>api/plugin/fpp-ListenLive/sync</code> (a PHP wrapper around the native MultiSync clock at <code>/api/plugin-apis/ListenLive/sync</code>, with a PHP status-poll fallback), fetches raw PCM blocks from <code>api/plugin/fpp-ListenLive/media?file=...&amp;seek=...&amp;duration=4&amp;format=pcm</code>, slices them into 0.5 s AudioBuffers, and schedules them with Web Audio. If block playback fails repeatedly, it switches to <code>api/plugin/fpp-ListenLive/stream</code>, which captures live audio only, with unmeasured browser buffering, so it is best-effort and not frame-locked.</p>
+<p>The Listen page reads <code>api/plugin/fpp-ListenLive/sync</code> (a PHP wrapper around the native MultiSync clock at <code>/api/plugin-apis/ListenLive/sync</code>, with a PHP status-poll fallback), fetches raw PCM blocks from <code>api/plugin/fpp-ListenLive/media?file=...&amp;seek=...&amp;duration=4&amp;format=pcm</code>, slices them into 0.5 s AudioBuffers, and schedules them with Web Audio. If block playback fails repeatedly, it switches to <code>api/plugin/fpp-ListenLive/stream</code>, which captures FPP's live audio output (the best-effort live fallback), with unmeasured browser buffering, so it is not frame-locked.</p>
 
 <h4>Requirements</h4>
 <ul>
@@ -44,6 +44,6 @@
 </ul>
 
 <h4>Privacy</h4>
-<p>Audio is captured on the FPP host and streamed to your browser on the LAN. The browser never requests camera or microphone permission, and no camera is used. Auto capture uses only a PipeWire/PulseAudio monitor or an ALSA loopback; explicitly selecting PulseAudio/ALSA in Config can capture a physical microphone or line-in input, so the plugin declares microphone access with no storage. Captured audio is streamed only to browsers on your LAN and is never written to disk. The plugin has no telemetry, advertising, or donations and sends nothing off-box itself; if BackgroundMusic or AfterHours is configured with an internet-radio stream URL, that URL may be fetched/proxied only when selected for playback. Your browser stores volume and Exact-sync preferences; mute is never saved.</p>
+<p>Audio is captured on the FPP host and streamed to your browser on the LAN. The browser never requests camera or microphone permission, and no camera is used. Auto capture uses only a PipeWire/PulseAudio monitor or an ALSA loopback; explicitly selecting PulseAudio/ALSA in Config can capture a physical microphone or line-in input, so the plugin declares microphone access with no storage. Captured audio is streamed only to browsers on your LAN and is never written to disk. The plugin has no telemetry, advertising, or donations and sends nothing off-box itself. Exact sync streams media files from FPP's media tree to browsers on your LAN; the live fallback captures FPP's audio output. Your browser stores volume and Exact-sync preferences; mute is never saved.</p>
 
 <p>Press <b>F1</b> again to close. Each page's <b>?</b> icons give field-level help; F1 gives page-level help.</p>

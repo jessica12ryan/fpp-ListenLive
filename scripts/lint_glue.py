@@ -201,10 +201,21 @@ if "capture-probe" in api or "parecord" in api:
 build_start = api.find("function fppListenLiveBuildFfmpegCommand(")
 build_end = api.find("\nfunction fppListenLiveHasMp3Data", build_start)
 build_body = api[build_start:build_end] if build_start >= 0 and build_end > build_start else ""
-if "setsid" not in build_body or "nice" not in build_body or "-n 19" not in build_body:
-    fail("fppListenLiveBuildFfmpegCommand() must run capture low-priority in its own process group")
+wrap_start = api.find("function fppListenLiveWrapCaptureCommand(")
+wrap_end = api.find("\nfunction fppListenLiveStartCapture", wrap_start)
+wrap_body = api[wrap_start:wrap_end] if wrap_start >= 0 and wrap_end > wrap_start else ""
+if "fppListenLiveWrapCaptureCommand" not in build_body:
+    fail("fppListenLiveBuildFfmpegCommand() must wrap capture commands with fppListenLiveWrapCaptureCommand()")
+if "pw-record" in build_body or "parec" not in build_body:
+    fail("fppListenLiveBuildFfmpegCommand() must use parec for PipeWire monitors (no pw-record capture)")
+if "setsid" not in wrap_body or "nice" not in wrap_body or "-n 19" not in wrap_body:
+    fail("fppListenLiveWrapCaptureCommand() must run captures low-priority in their own process group")
+if "fppListenLiveAudioEnvPrefix()" not in wrap_body or "fppListenLiveSudoPrefix" not in wrap_body:
+    fail("fppListenLiveWrapCaptureCommand() must use the shared PipeWire/Pulse env and $SUDO helpers")
 if "function fppListenLiveHasMp3Data" not in api:
     fail("api.php missing fppListenLiveHasMp3Data() probe helper")
+if "function fppListenLiveProbeCapture" not in api or "fppListenLiveCleanupCapture" not in api:
+    fail("api.php missing shared probe/cleanup helpers")
 if "function fppListenLiveAudioEnvPrefix" not in api or "function fppListenLiveCaptureSummary" not in api:
     fail("api.php missing PipeWire env/capture-summary helpers")
 det_start = api.find("function fppListenLiveDetectAudioSources(")
@@ -212,8 +223,18 @@ det_end = api.find("\nfunction fppListenLiveGetFppStatus", det_start)
 det_body = api[det_start:det_end] if det_start >= 0 and det_end > det_start else ""
 if "$audioEnv" not in det_body or "pactl list short sources" not in det_body or "pactl list short sinks" not in det_body:
     fail("fppListenLiveDetectAudioSources() must run pactl detection with the shared PipeWire/Pulse env")
-if "fppListenLiveAudioEnvPrefix()" not in build_body:
-    fail("fppListenLiveBuildFfmpegCommand() must use the shared PipeWire/Pulse env helper")
+probe_start = api.find("function fppListenLiveProbeCapture(")
+probe_end = api.find("\n// ---------------- Playback session cap", probe_start)
+probe_body = api[probe_start:probe_end] if probe_start >= 0 and probe_end > probe_start else ""
+if "fppListenLiveHasMp3Data" not in probe_body or "connection_aborted()" not in probe_body or "fppListenLiveCleanupCapture" not in probe_body:
+    fail("fppListenLiveProbeCapture() must use shared MP3 probe checks, abort handling and capture cleanup")
+cleanup_start = api.find("function fppListenLiveCleanupCapture(")
+cleanup_end = api.find("\n}", cleanup_start)
+cleanup_body = api[cleanup_start:cleanup_end] if cleanup_start >= 0 and cleanup_end > cleanup_start else ""
+if "fppListenLiveKillProcessGroup" not in cleanup_body:
+    fail("fppListenLiveCleanupCapture() must kill the whole process group (sudo-aware)")
+if "pw-record" in api:
+    fail("api.php must not use pw-record capture (PipeWire can target the default input)")
 if "Stream live capture failed for all candidates" not in api or "summary=" not in api:
     fail("api.php stream failure log must include capture diagnostics summary")
 if not any(x in listen for x in ("exactAudioPrimary", "handleNativeStreamError", "markLive")):
@@ -225,8 +246,8 @@ if "llPlayer.markLive()" not in listen:
 test_start = api.find("function fppListenLiveTestEndpoint()")
 test_end = api.find("\nfunction fppListenLiveIconEndpoint", test_start)
 test_body = api[test_start:test_end] if test_start >= 0 and test_end > test_start else ""
-if "posix_kill(-$pid, 9)" not in test_body or "fppListenLiveHasMp3Data" not in test_body:
-    fail("fppListenLiveTestEndpoint() must use the shared probe helper and kill the whole group")
+if "fppListenLiveProbeCapture" not in test_body or "fppListenLiveCleanupCapture" not in test_body:
+    fail("fppListenLiveTestEndpoint() must use the shared probe helper and capture cleanup")
 if "3.0" not in test_body or "Audio capture probe (3s)" not in test_body:
     fail("fppListenLiveTestEndpoint() must enforce the ~3 second in-memory probe deadline")
 if "REMOTE_ADDR" in api:
@@ -263,7 +284,7 @@ if "/home/fpp/media/logs" in listen:
 # 13. Metadata, privacy and FPP 10 support declarations.
 allowed_platforms = {
     "Raspberry Pi", "BeagleBone Black", "BeagleBone 64",
-    "Armbian", "Debian", "Ubuntu", "Fedora",
+    "Armbian", "Debian", "Ubuntu",
 }
 info = {}
 privacy = {}
@@ -285,7 +306,7 @@ try:
             fail("pluginInfo.json must keep allowUpdates enabled for Plugin Manager")
         platforms = set(v.get("platforms", []))
         if platforms != allowed_platforms:
-            fail("pluginInfo.json platforms must be the 7 FPP 10 platforms (no MacOS/UNKNOWN)")
+            fail("pluginInfo.json platforms must be the 6 supported FPP 10 platforms (no MacOS/UNKNOWN/Fedora)")
         deps = v.get("dependencies", {})
         if "ffmpeg" not in deps.get("packages", []):
             fail("pluginInfo.json must declare ffmpeg dependency")
@@ -304,8 +325,10 @@ try:
     if radio_send:
         fail("pluginInfo.json must not declare BackgroundMusic/AfterHours internet-radio fetch/proxy; /stream is live capture only")
     kinds = {s.get("kind") for s in privacy.get("systemChanges", []) if isinstance(s, dict)}
-    if not {"core-settings", "download"}.issubset(kinds):
-        fail("pluginInfo.json systemChanges must declare core-settings and download (FFmpeg)")
+    if "core-settings" not in kinds:
+        fail("pluginInfo.json systemChanges must declare core-settings")
+    if "download" in kinds:
+        fail("pluginInfo.json must not declare a download systemChange (FPP Plugin Manager handles ffmpeg)")
     sensors = privacy.get("sensors", [])
     if not any(isinstance(s, dict) and s.get("type") == "microphone" and s.get("stored") is False for s in sensors):
         fail("pluginInfo.json must declare a microphone sensor with stored:false")
