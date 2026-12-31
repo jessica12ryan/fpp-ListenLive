@@ -93,6 +93,8 @@ player.audio = {
 };
 player.isPlaying = true;
 player.reconnectAttempts = 3;
+player.unparkNativeAudio = function () { this.unparked = true; };
+player.updateNativePlayerVisibility = function () { this.visibilityUpdated = true; };
 player.buildUrl = () => 'stream?t=123';
 global.llPlayer = player;
 player.resumeNative();
@@ -100,6 +102,8 @@ if (player.audio.src !== 'stream?t=123') fail('resumeNative did not set a fresh 
 if (!player.audio.loaded) fail('resumeNative did not reload the native element');
 if (!player.audio.played) fail('resumeNative did not start playback');
 if (player.reconnectAttempts !== 0) fail('resumeNative did not reset reconnect attempts');
+if (!player.unparked) fail('resumeNative did not unpark the native element');
+if (!player.visibilityUpdated) fail('resumeNative did not update native visibility');
 
 function extractMethod(marker) {
   const start = php.indexOf(marker);
@@ -141,6 +145,82 @@ global.llExactAudio.useAudio = false;
 uiPlayer.handleNativeStreamError({ name: 'NotSupportedError', message: 'The operation is not supported.' });
 if (handledPlayErrors !== 2) fail('native stream failure did not surface when exact is disabled');
 console.warn = origWarn;
+
+
+// Mute is user intent only; exact/native arbitration parks the hidden native
+// element instead of setting audio.muted. Auto-start must stay unmuted.
+{
+  const syncMute = extractMethod('    syncNativeMute: function() {');
+  const visibility = extractMethod('    updateNativePlayerVisibility: function() {');
+  const owns = extractMethod('    exactOwnsOutput: function() {');
+  const classes = { add() {}, remove() {} };
+  const audio = { muted: false, volume: 0.8, paused: false, pause() { this.paused = true; }, classList: classes };
+  let parked = 0, unparked = 0;
+  global.document = { getElementById: (id) => id === 'll_vol' ? { value: '80' } : null };
+  global.llExactAudio = { useAudio: true, fallbackActive: false, blocked: false, active: true, audible: true,
+                          ctx: { state: 'running' }, gain: { applyGain() {} } };
+  const p = Object.assign({}, owns, visibility, syncMute, {
+    isPlaying: true, isMuted: false, audio: audio,
+    parkNativeAudio() { parked++; audio.pause(); },
+    unparkNativeAudio() { unparked++; }
+  });
+  global.llPlayer = p;
+  p.syncNativeMute();
+  if (audio.muted) fail('auto-start exact audio muted the native element');
+  if (parked !== 1 || !audio.paused) fail('exact own output did not park the native bridge');
+  p.isMuted = true;
+  p.syncNativeMute();
+  if (!audio.muted) fail('explicit user mute did not mute native audio');
+  p.isMuted = false;
+  global.llExactAudio.ctx.state = 'suspended';
+  p.syncNativeMute();
+  if (audio.muted) fail('unmute stayed muted while exact context was suspended');
+  if (unparked === 0) fail('suspended exact context did not unpark native audio');
+  if (!audio.classList) fail('visibility helper lost the audio classList');
+}
+
+// The visible native controls belong only to native playback; exact Web Audio
+// hides them, while fallback/blocked/native modes show them.
+{
+  const visibility = extractMethod('    updateNativePlayerVisibility: function() {');
+  let added = 0, removed = 0;
+  const a = { classList: { add() { added++; }, remove() { removed++; } } };
+  global.llPlayer = Object.assign({}, visibility, { audio: a });
+  global.llExactAudio = { useAudio: true, fallbackActive: false, blocked: false };
+  llPlayer.updateNativePlayerVisibility();
+  if (added !== 1 || removed !== 0) fail('native controls were not hidden while exact owned output');
+  global.llExactAudio.fallbackActive = true;
+  llPlayer.updateNativePlayerVisibility();
+  if (removed !== 1) fail('native controls were not shown in fallback mode');
+  global.llExactAudio.fallbackActive = false;
+  global.llExactAudio.blocked = true;
+  llPlayer.updateNativePlayerVisibility();
+  if (removed !== 2) fail('native controls were not shown when AudioContext was blocked');
+  global.llExactAudio.useAudio = false;
+  llPlayer.updateNativePlayerVisibility();
+  if (removed !== 3) fail('native controls were not shown when exact sync was disabled');
+}
+
+// armAudible must not claim audible output or mute/park native when the
+// context is still suspended or becomes suspended before the first slice.
+{
+  const arm = extractMethod('    armAudible: function(firstWhen) {');
+  const realSetTimeout = global.setTimeout;
+  let scheduledFn = null;
+  global.setTimeout = function (fn) { scheduledFn = fn; return 0; };
+  let live = 0, blocked = 0;
+  global.llPlayer = { syncNativeMute() {}, markLive() { live++; } };
+  const e = Object.assign({}, arm, {
+    audible: false, generation: 1, ctx: { state: 'running', currentTime: 0 },
+    blockExact() { blocked++; }
+  });
+  e.armAudible(0.5);
+  e.ctx.state = 'suspended';
+  scheduledFn();
+  global.setTimeout = realSetTimeout;
+  if (e.audible || live !== 0) fail('suspended AudioContext was marked audible');
+  if (blocked !== 1) fail('suspended AudioContext did not enter blocked state');
+}
 
 // The first exact block must not request past EOF when waiting for a repeat.
 {

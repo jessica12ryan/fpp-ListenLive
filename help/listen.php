@@ -9,7 +9,7 @@ When FPP finishes and no background music is playing, the player stops cleanly; 
     <li><b>Idle / Live badge</b> — <b>● LIVE</b> (red, pulsing) means audio is streaming. <b>Idle</b> (grey) means no stream. <b>Warn</b> (amber) indicates an error — see the status text.</li>
     <li><b>Now Playing</b> — Current media from <code>/api/fppd/status</code> (<code>current_song</code> or <code>current_sequence</code>). Shows "Nothing playing — FPP is idle" when no media is active; status is polled every 1 s (the exact clock polls <code>/sync</code> at 4 Hz).</li>
     <li><b>Wave animation</b> — Visual feedback that the page is live. Animated while playing, paused when stopped.</li>
-    <li><b>&lt;audio&gt; element</b> — Native HTML5 controls. With Exact frame sync active, Web Audio owns the sound and the native element stays connected but muted as a fallback/transition bridge; it is unmuted only while a track switch is settling.</li>
+    <li><b>&lt;audio&gt; element</b> — Native HTML5 controls for the best-effort live stream. They are shown when Exact sync is off, when it has fallen back, or when the browser blocks Web Audio; while Web Audio exact sync owns playback the native element is used only as a hidden startup/track bridge, so the visible player is never left muted. <b>Mute</b> is always your explicit choice.</li>
     <li><b>Timing bar</b> — Shows elapsed / duration and remaining time. Duration comes from FPP status or BackgroundMusic track length.</li>
 </ul>
 

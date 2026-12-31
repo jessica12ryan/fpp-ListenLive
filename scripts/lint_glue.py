@@ -449,8 +449,26 @@ else:
     for required in ("nativeIsBridge()", "suppressNativePause", "nativeSuspended"):
         if required not in pb:
             fail("native pause handler must guard with %s" % required)
-if "syncNativeMute: function()" not in listen or "llExactAudio.audible" not in listen:
-    fail("listen.php must route native/Web Audio mute through syncNativeMute")
+if "syncNativeMute: function()" not in listen or "exactOwnsOutput()" not in listen:
+    fail("listen.php must route native/Web Audio output arbitration through syncNativeMute")
+sync_mute = re.search(r"syncNativeMute: function\(\) \{.*?\n    \},", listen, re.S)
+if not sync_mute:
+    fail("listen.php missing syncNativeMute()")
+else:
+    sm = sync_mute.group(0)
+    if "audio.muted = llPlayer.isMuted;" not in sm:
+        fail("audio.muted must reflect only the user's explicit Mute choice")
+    if "parkNativeAudio()" not in sm or "unparkNativeAudio()" not in sm:
+        fail("syncNativeMute() must park/unpark the hidden native bridge instead of muting it")
+if "updateNativePlayerVisibility: function()" not in listen or "ll-native-hidden" not in listen:
+    fail("listen.php must hide native controls while exact Web Audio owns output")
+for token in ("addEventListener('play'", "addEventListener('volumechange'", "onNativeVolumeChange",
+              "handleExactBlocked: function(reason)", "blockExact: function(reason)",
+              "this.ctx.state !== 'running'", "this.ctx.state === 'running'"):
+    if token not in listen:
+        fail("listen.php missing exact/native output arbitration guard: %s" % token)
+if "webAudioAudible" in listen:
+    fail("native audio must not be muted via the old webAudioAudible fallback state")
 
 # 20. Autoplay prompt stays visible until audible output (markLive).
 if "#ll_enable_audio').show()" not in listen or "#ll_enable_audio').hide()" not in listen:

@@ -29,6 +29,7 @@ $showDevTab = $uiLevel >= 3;
 }
 .ll-player-wrap { background: var(--bs-tertiary-bg); border: 1px solid var(--bs-border-color); border-radius: 8px; padding: 16px; text-align: center; }
 .ll-player-wrap audio { width: 100%; max-width: 560px; margin: 12px auto; display: block; }
+.ll-player-wrap audio.ll-native-hidden { display: none; }
 .ll-controls { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; align-items: center; margin: 12px 0; }
 .ll-controls .buttons { min-width: 110px; }
 .ll-volume { display: flex; align-items: center; gap: 6px; justify-content: center; margin: 8px 0; }
@@ -348,6 +349,7 @@ var llExactAudio = {
     useAudio: false,
     active: false,
     audible: false,
+    blocked: false,
     fallbackActive: false,
     failCount: 0,
     retryAt: 0,
@@ -424,7 +426,9 @@ var llExactAudio = {
         $('#ll_exact_toggle').prop('checked', this.useAudio);
         if (this.useAudio) {
             this.lastFallbackAt = 0;
+            this.blocked = false;
             try { llExact.useExact = false; llExact.stop(); } catch (e) {}
+            llPlayer.updateNativePlayerVisibility();
             if (llPlayer.isPlaying) this.start(true);
         } else {
             this.stop();
@@ -444,14 +448,23 @@ var llExactAudio = {
 
     start: function(force) {
         if (!this.useAudio || !llPlayer.isPlaying || !window.AudioContext) return;
+        var self = this;
         if (this.active && this.ctx && this.ctx.state !== 'closed') {
             // Idempotent: native <audio> 'playing' events must never tear down
-            // and rebuild the exact engine.
+            // and rebuild the exact engine. A user gesture may be resuming a
+            // previously blocked AudioContext, so clear the blocked state and
+            // let the scheduler prime again.
             if (this.ctx.state === 'suspended') { try { this.ctx.resume(); } catch (e) {} }
+            if (this.blocked) {
+                this.clearBlocked();
+                this.retryAt = 0;
+                this.needPrime = true;
+                setTimeout(function() { self.fill(); }, 0);
+            }
             return;
         }
         if (force) this.lastFallbackAt = 0;
-        // After a fallback, the muted native stream's 'playing' event must not
+        // After a fallback, the native stream's 'playing' event must not
         // immediately restart the exact engine and create a 2-3 s loop.
         if (this.lastFallbackAt && (Date.now() - this.lastFallbackAt) < 10000) return;
         this.stop();
@@ -463,6 +476,7 @@ var llExactAudio = {
         this.applyGain();
         this.active = true;
         this.audible = false;
+        this.blocked = false;
         this.fallbackActive = false;
         this.abortFetch();
         this.fetching = 0;
@@ -496,7 +510,6 @@ var llExactAudio = {
         llMasterClock.reset();
         llPlayer.syncNativeMute();
         if (this.ctx.state === 'suspended') { try { this.ctx.resume(); } catch (e) {} }
-        var self = this;
         this.syncTimer = setInterval(function() { self.pollSync(); }, 250);
         // Hidden tabs throttle timers to ~1s. fill() pre-schedules further
         // ahead when hidden; refill immediately on the transition.
@@ -582,6 +595,7 @@ var llExactAudio = {
         this.gain = null;
         this.active = false;
         this.audible = false;
+        this.blocked = false;
         this.anchored = false;
         this.pendingCutover = false;
         this.mediaName = null;
@@ -593,6 +607,27 @@ var llExactAudio = {
         try { if (llPlayer.audio) llPlayer.audio.playbackRate = 1.0; } catch (e) {}
     },
 
+    blockExact: function(reason) {
+        if (this.ctx && this.ctx.state === 'running') return;
+        if (!this.blocked) {
+            this.blocked = true;
+            this.audible = false;
+            this.clearQueue(true);
+            this.status('AudioContext blocked');
+            if (typeof llPlayer !== 'undefined' && llPlayer.handleExactBlocked) {
+                llPlayer.handleExactBlocked(reason || 'AudioContext suspended');
+            }
+        }
+    },
+    clearBlocked: function() {
+        if (!this.blocked) return;
+        this.blocked = false;
+        this.lastError = '';
+        if (typeof llPlayer !== 'undefined' && llPlayer.updateNativePlayerVisibility) {
+            llPlayer.updateNativePlayerVisibility();
+        }
+    },
+
     fallBackToNative: function(reason) {
         if (this.fallbackActive) return;
         var failure = reason || this.lastError || 'no chunks';
@@ -600,6 +635,7 @@ var llExactAudio = {
         this.lastFallbackAt = Date.now();
         this.stop();
         this.fallbackActive = true;
+        llPlayer.updateNativePlayerVisibility();
         llPlayer.resumeNative();
         $('#ll_exact_status').text('exact • fallback: live stream (not frame-exact)');
         $('#ll_exact_info').text('Web Audio could not supply audio (' + failure + '). The live stream is playing instead — it is not frame-locked to MultiSync.').show();
@@ -721,11 +757,12 @@ var llExactAudio = {
             this.retryAt = 0;
             this.lastError = '';
             if (typeof llPlayer !== 'undefined') llPlayer.markTrackChange();
-            // Bridge the switch with the native stream, then stop scheduling
-            // old content. armAudible() will mute native again when the first
-            // exact chunk actually sounds.
+            // Bridge the switch with a fresh hidden native stream, then stop
+            // scheduling old content. armAudible() parks the bridge as soon as
+            // the first exact chunk actually sounds.
             this.audible = false;
-            llPlayer.syncNativeMute();
+            if (typeof llPlayer !== 'undefined' && llPlayer.resumeNative) llPlayer.resumeNative();
+            else if (typeof llPlayer !== 'undefined') llPlayer.syncNativeMute();
             this.clearQueue(true);
             if (typeof llPlayer !== 'undefined') llPlayer.endTrackChange();
             this.hardResync(llMasterClock.masterNow(), 'new track', this.targetLatency);
@@ -745,7 +782,8 @@ var llExactAudio = {
             this.driftCount = 0;
             this.transitionUntil = performance.now() + 1500;
             this.audible = false;
-            llPlayer.syncNativeMute();
+            if (typeof llPlayer !== 'undefined' && llPlayer.resumeNative) llPlayer.resumeNative();
+            else if (typeof llPlayer !== 'undefined') llPlayer.syncNativeMute();
             this.clearQueue(true);
             this.hardResync(llMasterClock.masterNow(), 'repeat/seek', this.targetLatency);
             this.fill();
@@ -887,11 +925,15 @@ var llExactAudio = {
     // Keep the native stream audible until the first scheduled sample actually
     // sounds. Muting at schedule time opens a targetLatency-sized hole.
     armAudible: function(firstWhen) {
-        if (this.audible || !this.ctx) return;
+        if (this.audible || !this.ctx || this.ctx.state !== 'running') return;
         var self = this, gen = this.generation;
         var delay = Math.max(0, (firstWhen - this.ctx.currentTime) * 1000);
         setTimeout(function() {
             if (!self.ctx || gen !== self.generation || self.audible) return;
+            if (self.ctx.state !== 'running') {
+                self.blockExact('AudioContext suspended');
+                return;
+            }
             self.audible = true;
             llPlayer.syncNativeMute();
             // Exact Web Audio is now audible even if /stream is unavailable;
@@ -946,7 +988,7 @@ var llExactAudio = {
     // before the fetch. Anchor the block to the master AFTER it arrives so a
     // slow RTT cannot make it late. Steady-state offset stays targetLatency.
     primeFill: function() {
-        if (!this.active || !this.ctx || !this.anchored || this.fallbackActive) return;
+        if (!this.active || !this.ctx || !this.anchored || this.fallbackActive || this.blocked) return;
         if (this.fetching === this.generation) return;
         if (performance.now() < this.retryAt) return;
         var self = this;
@@ -1016,16 +1058,16 @@ var llExactAudio = {
                 return;
             }
             if (skipFrames > 0) pcm = pcm.subarray(skipFrames * ch);
+            if (self.ctx.state !== 'running') {
+                self.fetching = 0;
+                self.needPrime = true;
+                self.blockExact('AudioContext suspended');
+                return;
+            }
             self.clearQueue(true);
             var startWhen = self.ctx.currentTime + self.targetLatency;
             if (!self.scheduleBlock(pcm, sr, ch, startWhen, targetSeek)) {
                 throw new Error('prime returned no slices');
-            }
-            if (self.ctx.state === 'suspended') {
-                self.fetching = 0;
-                self.needPrime = false;
-                llPlayer.handlePlayError({ name: 'NotAllowedError', message: 'AudioContext suspended' });
-                return;
             }
             self.fetching = 0;
             self.failCount = 0;
@@ -1048,7 +1090,7 @@ var llExactAudio = {
     },
 
     fill: function() {
-        if (!this.active || !this.ctx || !this.anchored || this.fallbackActive) return;
+        if (!this.active || !this.ctx || !this.anchored || this.fallbackActive || this.blocked) return;
         if (this.pendingCutover) return;
         if (performance.now() < this.retryAt) return;
         if (this.needPrime) { this.primeFill(); return; }
@@ -1106,6 +1148,12 @@ var llExactAudio = {
             if (ch < 1 || ch > 2 || sr < 8000) throw new Error('bad PCM headers');
             var pcm = new Int16Array(res.buf);
             var now2 = self.ctx.currentTime;
+            if (self.ctx.state !== 'running') {
+                self.fetching = 0;
+                self.needPrime = true;
+                self.blockExact('AudioContext suspended');
+                return;
+            }
             if (!self.scheduleBlock(pcm, sr, ch, when, seek)) {
                 // Whole block arrived too late. Re-prime from the current
                 // master rather than playing stale content or falling back.
@@ -1172,10 +1220,11 @@ var llPlayer = {
     initialConnect: false,
     initialConnectTimer: null,
     streamUrl: 'api/plugin/fpp-ListenLive/stream',
-    // Kept as a guard for the pause/suspend handlers. The native bridge is no
-    // longer paused while Web Audio is audible, so this stays false; it is
-    // reset on every (re)start for the handlers that still check it.
+    // Guards for the native pause/suspend handlers. The bridge is parked
+    // (paused while hidden) when Web Audio owns output; nativeSuspended stays
+    // false and is reset on every (re)start for the legacy handlers.
     nativeSuspended: false,
+    nativeParked: false,
     reconnecting: false,
     suppressNativePause: false,
     // Explicit user Pause: poll-driven auto-play must not undo it.
@@ -1201,18 +1250,33 @@ var llPlayer = {
     // capture is unavailable and must not tear down exact playback or show an
     // error badge.
     exactAudioPrimary: function() {
-        return !!(llExactAudio.useAudio && !llExactAudio.fallbackActive);
+        return !!(llExactAudio.useAudio && !llExactAudio.fallbackActive && !llExactAudio.blocked);
     },
-    // The native element is audible unless the user muted it OR Web Audio is
-    // actually producing sound. Never leave it muted with no Web Audio output:
-    // that is the "playing but silent" failure mode. While Web Audio is
-    // audible the native stream stays connected but muted as a fallback
-    // bridge; its events are ignored by nativeIsBridge() so they cannot tear
-    // down exact playback.
+    // Exact Web Audio owns the output only while its context is running and it
+    // has actually scheduled a chunk. While it owns playback the hidden native
+    // element is parked rather than muted, so audio.muted remains strictly the
+    // user's Mute choice.
+    exactOwnsOutput: function() {
+        return !!(llExactAudio.useAudio && llExactAudio.active && llExactAudio.audible &&
+                  !llExactAudio.fallbackActive && !llExactAudio.blocked &&
+                  llExactAudio.ctx && llExactAudio.ctx.state === 'running' &&
+                  llPlayer.isPlaying);
+    },
+    updateNativePlayerVisibility: function() {
+        var a = llPlayer.audio;
+        if (!a) return;
+        // The visible native controls only belong to the native transport.
+        // Exact Web Audio uses the hidden element solely as a startup/track
+        // bridge; showing it there produced a misleading muted player and let
+        // the native unmute button start a second overlapping stream.
+        var showNative = !llExactAudio.useAudio || llExactAudio.fallbackActive || llExactAudio.blocked;
+        if (showNative) a.classList.remove('ll-native-hidden');
+        else a.classList.add('ll-native-hidden');
+    },
     nativeIsBridge: function() {
-        // The muted native stream is only a fallback/transition bridge. Its
-        // events must never tear down the exact engine, including during the
-        // brief exact-engine restart after a reconnect.
+        // The native stream is only a startup/transition bridge while exact
+        // stays selected. Its events must never tear down the exact engine,
+        // including during the brief exact-engine restart after a reconnect.
         return !!(llPlayer.isPlaying && llPlayer.exactAudioPrimary() &&
                   !llPlayer.ignoringStreamErrors);
     },
@@ -1227,14 +1291,15 @@ var llPlayer = {
     // Single UI transition to LIVE, shared by native playback events and the
     // Web Audio engine when its first scheduled chunk becomes audible.
     markLive: function() {
+        var exactBlocked = !!(typeof llExactAudio !== 'undefined' && llExactAudio.blocked);
         llPlayer.isPlaying = true;
         llPlayer.nativeSuspended = false;
         llPlayer.reconnecting = false;
         clearTimeout(llPlayer.reconnectTimer);
         llPlayer.setUserPaused(false);
-        llPlayer.autoPlayBlocked = false;
-        if (typeof llExactAudio !== 'undefined') llExactAudio.lastError = '';
-        $('#ll_enable_audio').hide();
+        if (!exactBlocked) llPlayer.autoPlayBlocked = false;
+        if (typeof llExactAudio !== 'undefined' && !exactBlocked) llExactAudio.lastError = '';
+        if (!exactBlocked) $('#ll_enable_audio').hide();
         llPlayer.reconnectAttempts = 0;
         llPlayer.trackChangePending = false;
         llPlayer.initialConnect = false;
@@ -1249,33 +1314,72 @@ var llPlayer = {
         $('#ll_wave').removeClass('paused');
         $('#ll_btn_play').val('❚❚ Pause');
         $('#ll_btn_play').attr('onclick', 'llPlayer.pause();');
-        $('#ll_status_text').html(llPlayer.streamingStatusHtml());
+        if (exactBlocked) {
+            $('#ll_status_text').html('<span class="text-warning">Live stream playing — tap to start exact sync</span>');
+        } else {
+            $('#ll_status_text').html(llPlayer.streamingStatusHtml());
+        }
+    },
+    parkNativeAudio: function() {
+        if (!llPlayer.audio) return;
+        llPlayer.nativeParked = true;
+        llPlayer.suppressNativePause = true;
+        if (!llPlayer.audio.paused) {
+            try { llPlayer.audio.pause(); } catch(e) {}
+        }
+    },
+    unparkNativeAudio: function() {
+        llPlayer.nativeParked = false;
     },
     syncNativeMute: function() {
         if (!llPlayer.audio) return;
-        var webAudioAudible = !!(llExactAudio.active && llExactAudio.audible && !llExactAudio.fallbackActive);
         var v = parseInt(document.getElementById('ll_vol') ? document.getElementById('ll_vol').value : 80, 10);
         if (isNaN(v)) v = 80;
-        // Single source of truth for volume/mute across native audio and Web
-        // Audio: mute zeroes the effective gain without overwriting the slider.
+        // Single source of truth for volume/mute across both transports.
+        // audio.muted is ONLY the user's explicit Mute choice; internal
+        // exact/native arbitration parks the hidden native element instead.
         try { llPlayer.audio.volume = v / 100; } catch(e) {}
-        try { llPlayer.audio.muted = llPlayer.isMuted || webAudioAudible; } catch(e) {}
+        try { llPlayer.audio.muted = llPlayer.isMuted; } catch(e) {}
+        if (llPlayer.exactOwnsOutput()) llPlayer.parkNativeAudio();
+        else llPlayer.unparkNativeAudio();
         try { if (llExactAudio.gain) llExactAudio.applyGain(); } catch(e) {}
+        llPlayer.updateNativePlayerVisibility();
+    },
+    onNativeVolumeChange: function() {
+        var a = llPlayer.audio;
+        if (!a || a.classList.contains('ll-native-hidden')) return;
+        var slider = document.getElementById('ll_vol');
+        var v = Math.round(a.volume * 100);
+        if (isNaN(v)) v = 80;
+        var changed = false;
+        if (!!a.muted !== !!llPlayer.isMuted) {
+            llPlayer.isMuted = !!a.muted;
+            $('#ll_mute_btn').val(llPlayer.isMuted ? 'Unmute' : 'Mute');
+            changed = true;
+        }
+        if (slider && v !== parseInt(slider.value, 10)) {
+            slider.value = v;
+            document.getElementById('ll_vol_label').textContent = v + '%';
+            try { localStorage.setItem('fpp-ListenLive-volume', v); } catch(e) {}
+            changed = true;
+        }
+        if (changed) {
+            try { if (llExactAudio.gain) llExactAudio.applyGain(); } catch(e) {}
+        }
     },
     resumeNative: function() {
-        // Called only by fallBackToNative(). The native element may have ended
-        // or stalled while it was a muted bridge (those events are suppressed
-        // by nativeIsBridge), so always open a fresh stream. nativeSuspended is
-        // never set now — the bridge stays live while Web Audio is audible.
+        // Start/open the native stream as the active audible transport or as a
+        // hidden startup/track bridge. The element may have been parked while
+        // exact owned playback, so always open a fresh stream.
         if (!llPlayer.audio || !llPlayer.isPlaying) return;
-        // A paused <audio> element keeps its old buffered bytes. Resuming it
-        // would replay the first track from page start. Always open a fresh
-        // stream for whatever FPP is playing now.
+        llPlayer.unparkNativeAudio();
+        llPlayer.updateNativePlayerVisibility();
         llPlayer.reconnecting = true;
         llPlayer.suppressNativePause = true;
         try {
             llPlayer.audio.src = llPlayer.buildUrl();
             llPlayer.audio.load();
+            llPlayer.audio.muted = llPlayer.isMuted;
             llPlayer.reconnectAttempts = 0;
             var p = llPlayer.audio.play();
             if (p && p.catch) p.catch(function(e) { llPlayer.handleNativeStreamError(e); });
@@ -1398,18 +1502,31 @@ var llPlayer = {
         $('#ll_exact_toggle').prop('checked', llExactAudio.useAudio);
         llPlayer.syncNativeMute();
         llPlayer.audio.addEventListener('playing', function() {
-            // A muted bridge is not audible output; LIVE is set by the exact
-            // engine when its first Web Audio block actually sounds.
-            if (!llPlayer.audio.muted && !llPlayer.audio.paused && llPlayer.audio.readyState >= 2) {
+            // The hidden bridge is not the active player while exact owns
+            // output; LIVE is set by the exact engine when its first Web Audio
+            // block actually sounds. In blocked/fallback/native mode the
+            // visible native stream does mark live.
+            if (!llPlayer.audio.muted && !llPlayer.audio.paused && llPlayer.audio.readyState >= 2 &&
+                !llPlayer.nativeIsBridge()) {
                 llPlayer.markLive();
             }
             try { if (llExact.useExact) llExact.start(); } catch(e) {}
             try { if (llExactAudio.useAudio) llExactAudio.start(); } catch(e) {}
         });
+        llPlayer.audio.addEventListener('play', function() {
+            // Native controls are hidden while exact owns output, but a script
+            // or media key could still call play(). Never allow both paths to
+            // be audible at once.
+            if (llPlayer.exactOwnsOutput()) llPlayer.parkNativeAudio();
+        });
+        llPlayer.audio.addEventListener('volumechange', function() {
+            llPlayer.onNativeVolumeChange();
+        });
         llPlayer.audio.addEventListener('pause', function() {
-            // Suspended on purpose because Web Audio is audible, or this is a
-            // reconnect/seek or an intentionally muted bridge, not a user Pause.
-            if (llPlayer.nativeSuspended || llPlayer.suppressNativePause || llPlayer.nativeIsBridge()) return;
+            // Parked because Web Audio is audible, or this is a reconnect/seek
+            // bridge, not a user Pause.
+            if (llPlayer.nativeSuspended || llPlayer.suppressNativePause || llPlayer.nativeParked ||
+                llPlayer.nativeIsBridge()) return;
             // Only mark as paused if not ended and not seeking reconnect
             if (!llPlayer.audio.ended && !llPlayer.reconnecting) {
                 llPlayer.isPlaying = false;
@@ -1588,16 +1705,17 @@ var llPlayer = {
             try { llExactAudio.start(true); } catch(e) { console.warn('exact start failed', e); }
         }
         // Web Audio takes over when it actually schedules a chunk; until then
-        // the native stream stays audible. Start/reuse Web Audio from this
-        // play path too (Pause → Play, or live stream temporarily down).
-        // Resume native when paused so the muted fallback stays warm.
-        // Explicit Play always opens a fresh live stream. Reusing a failed or
-        // paused element keeps its old error/buffer and makes recovery appear
-        // to do nothing.
+        // the native stream stays audible as a hidden startup bridge. Start/
+        // reuse Web Audio from this play path too (Pause → Play, or live
+        // stream temporarily down). Explicit Play always opens a fresh live
+        // stream. Reusing a failed or paused element keeps its old error/buffer
+        // and makes recovery appear to do nothing.
         a.src = llPlayer.buildUrl();
         a.load();
         if (llExactAudio.useAudio) {
+            llPlayer.updateNativePlayerVisibility();
             llPlayer.syncNativeMute();
+            a.muted = llPlayer.isMuted;
             var p2 = a.play(); if (p2 && p2.catch) p2.catch(function(e){ llPlayer.handleNativeStreamError(e); });
             llPlayer.initialConnect = true;
             clearTimeout(llPlayer.initialConnectTimer);
@@ -1626,6 +1744,8 @@ var llPlayer = {
         if (llExactAudio.useAudio && window.AudioContext) {
             try { llExactAudio.start(); } catch(e) { console.warn('exact autoStart failed', e); }
         }
+        llPlayer.updateNativePlayerVisibility();
+        llPlayer.syncNativeMute();
         // Record why a browser might refuse: an FPP iframe without
         // allow="autoplay" or a page with no prior user activation.
         llPlayer.autoplayPolicy = llPlayer.describeAutoplayPolicy();
@@ -1687,10 +1807,41 @@ var llPlayer = {
         llPlayer.handlePlayError(e);
     },
 
+    handleExactBlocked: function(reason) {
+        // The browser refused to run AudioContext without a user gesture. Do
+        // not tear down or mute the native stream: if it is already audible,
+        // keep it playing and show the native controls while asking for a tap
+        // to start exact sync. If native is blocked too, show the same tap
+        // prompt as a normal autoplay block.
+        llPlayer.initialConnect = false;
+        llPlayer.autoPlayBlocked = true;
+        var a = llPlayer.audio;
+        var nativeAudible = !!(a && !a.paused && !a.ended && a.readyState >= 2 && !llPlayer.nativeParked);
+        llPlayer.updateNativePlayerVisibility();
+        $('#ll_enable_audio').show();
+        if (nativeAudible) {
+            llPlayer.isPlaying = true;
+            $('#ll_badge').removeClass('ll-badge-idle ll-badge-warn').addClass('ll-badge-live').text('● LIVE');
+            $('#ll_wave').removeClass('paused');
+            $('#ll_btn_play').val('❚❚ Pause');
+            $('#ll_btn_play').attr('onclick', 'llPlayer.pause();');
+            $('#ll_status_text').html('<span class="text-warning">Live stream playing — tap to start exact sync</span>');
+        } else {
+            llPlayer.isPlaying = false;
+            var msg = 'Audio is blocked until you tap Play (browser autoplay policy).';
+            if (llPlayer.autoplayPolicy) msg += ' [' + llPlayer.autoplayPolicy + ']';
+            $('#ll_status_text').html('<span class="text-danger">' + escHtml(msg) + '</span>');
+            $('#ll_badge').removeClass('ll-badge-live ll-badge-warn').addClass('ll-badge-idle').text('Tap Play');
+            $('#ll_btn_play').val('▶ Play');
+            $('#ll_btn_play').attr('onclick', 'llPlayer.play();');
+        }
+    },
+
     handlePlayError: function(e) {
         llPlayer.initialConnect = false;
         llPlayer.isPlaying = false;
         llPlayer.autoPlayBlocked = true;
+        llPlayer.updateNativePlayerVisibility();
         var name = e && e.name ? e.name : '';
         var blocked = !!(name === 'NotAllowedError' || name === 'SecurityError');
         var msg;
@@ -1710,6 +1861,7 @@ var llPlayer = {
         $('#ll_btn_play').val('▶ Play');
         $('#ll_btn_play').attr('onclick', 'llPlayer.play();');
         $('#ll_enable_audio').show();
+        llPlayer.updateNativePlayerVisibility();
     },
 
     enableAudioFromGesture: function() {
@@ -1778,6 +1930,19 @@ var llPlayer = {
         clearTimeout(llPlayer.reconnectTimer);
         llPlayer.reconnectTimer = setTimeout(function(){ llPlayer.reconnecting = false; }, 8000);
         try { llExact.stop(); } catch(e) {}
+        if (llExactAudio.useAudio && llExactAudio.blocked) {
+            // Exact is selected but its AudioContext is blocked; the visible
+            // native stream is the current audible transport, so reconnect it
+            // without discarding the blocked exact state needed by the prompt.
+            llPlayer.audio.src = llPlayer.buildUrl();
+            llPlayer.audio.load();
+            llPlayer.audio.muted = llPlayer.isMuted;
+            var pb = llPlayer.audio.play();
+            if (pb && pb.catch) pb.catch(function(){});
+            $('#ll_status_text').html('<span class="text-warning">Reconnecting live stream...</span>');
+            llPlayer.isPlaying = true;
+            return;
+        }
         if (llExactAudio.useAudio) {
             // Exact Web Audio owns playback: restart only the chunk engine.
             // Do not reload /stream here — an unavailable capture source would
@@ -1786,7 +1951,8 @@ var llPlayer = {
             llPlayer.isPlaying = true;
             llExactAudio.lastFallbackAt = 0;
             try { llExactAudio.stop(); } catch(e) {}
-            llPlayer.syncNativeMute();
+            llPlayer.updateNativePlayerVisibility();
+            llPlayer.resumeNative();
             $('#ll_status_text').html('<span class="text-warning">Re-syncing (AudioContext)...</span>');
             setTimeout(function(){ if (llPlayer.isPlaying) llExactAudio.start(true); }, 300);
             return;
