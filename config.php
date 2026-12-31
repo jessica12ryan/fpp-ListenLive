@@ -66,7 +66,7 @@ $showDevTab = $uiLevel >= 3;
                     <td style="padding: 4px;"><b>Pulse Source:</b></td>
                     <td style="padding: 4px;">
                         <input type="text" id="ll_pulse_source" size="30" value="<?php echo htmlspecialchars($llSettings['pulse_source'] ?? 'auto'); ?>" placeholder="auto">
-                        <span id="ll_pulse_source_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="PipeWire/PulseAudio source to capture. &quot;auto&quot; with Auto mode selects only monitor/loopback sources (prefers fpp_group_default.monitor on FPP 10). Entering a specific source name here with PulseAudio mode selects that source explicitly and may capture a physical microphone or line input. Detected sources are listed below."><img id="ll_pulse_source_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
+                        <span id="ll_pulse_source_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="PipeWire/PulseAudio source to capture. &quot;auto&quot; with Auto mode selects only monitor/loopback sources (prefers fpp_group_default.monitor on FPP 10). Entering a specific source name here with PulseAudio mode selects that source explicitly and may capture a physical microphone or line input. Save validates an explicit name against the sources detected on this host; use a source from Diagnostics. Detected sources are listed below."><img id="ll_pulse_source_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
                         <div id="ll_pulse_list" class="text-secondary" style="font-size:12px; margin-top:4px;"></div>
                     </td>
                 </tr>
@@ -74,7 +74,7 @@ $showDevTab = $uiLevel >= 3;
                     <td style="padding: 4px;"><b>ALSA Device:</b></td>
                     <td style="padding: 4px;">
                         <input type="text" id="ll_alsa_device" size="30" value="<?php echo htmlspecialchars($llSettings['alsa_device'] ?? 'default'); ?>" placeholder="default">
-                        <span id="ll_alsa_device_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="ALSA capture device. Auto mode uses ALSA loopback only (hw:Loopback,1,0). Choosing ALSA as the source makes this an explicit device selection — default, hw:0,0, plughw:0,0, etc. — which may be a physical microphone or line input. Detected devices are listed below."><img id="ll_alsa_device_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
+                        <span id="ll_alsa_device_tip" data-bs-toggle="tooltip" data-bs-html="true" data-bs-placement="auto" data-bs-title="ALSA capture device. Auto mode uses ALSA loopback only (hw:Loopback,1,0). Choosing ALSA as the source makes this an explicit device selection — default, hw:0,0, plughw:0,0, etc. — which may be a physical microphone or line input. Save validates an explicit device against the devices detected on this host; default stays valid even if detection fails. Detected devices are listed below."><img id="ll_alsa_device_img" src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span>
                         <div id="ll_alsa_list" class="text-secondary" style="font-size:12px; margin-top:4px;"></div>
                     </td>
                 </tr>
@@ -139,8 +139,8 @@ $showDevTab = $uiLevel >= 3;
                 <li><b>ALSA:</b> in Auto mode uses only an ALSA loopback device (<code>snd-aloop</code>). Explicit ALSA mode uses the selected device, which may be a physical microphone or line input.</li>
             </ul>
             <p class="text-secondary" style="font-size:13px;">
-                The live fallback is served as <code>audio/mpeg</code> at <code>api/plugin/fpp-ListenLive/stream</code> and played with a standard HTML5 &lt;audio&gt; element — no extra ports or Icecast server required. Up to 4 active playback requests (live streams and exact-sync media fetches) are allowed globally.
-                For best results, keep the browser tab on the same LAN as FPP. The exact path adds ~0.5 s of audible latency; the live fallback has unmeasured browser/network buffering.
+                The live fallback is served as <code>audio/mpeg</code> at <code>api/plugin/fpp-ListenLive/stream</code> and played with a standard HTML5 &lt;audio&gt; element — no extra ports or Icecast server required. Up to 4 active listeners are allowed globally; each browser page uses one slot shared by its exact-sync <code>/media</code> chunks and <code>/stream</code> fallback (released on pause/stop/page close or after a short inactivity lease). Direct clients such as VLC without a listener ID use one per-request slot.
+                For best results, keep the browser tab on the same LAN as FPP. The exact path adds ~0.5 s of audible latency; the live fallback has unmeasured browser/network buffering. Volatile runtime state lives in RAM (<code>/dev/shm/fpp-listenlive-&lt;uid&gt;</code>) rather than on the SD card, and audio is never stored on disk.
             </p>
         </div>
     </fieldset>

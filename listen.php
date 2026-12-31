@@ -131,6 +131,53 @@ var llClock = {
         return Date.now();
     }
 };
+// One global playback slot per browser page. All /stream and /media requests
+// from this page carry the same listener id; pause/stop/pagehide releases it.
+var llListener = {
+    id: null,
+    endpoint: 'api/plugin/fpp-ListenLive/listener',
+    init: function() {
+        var id = null;
+        try { id = sessionStorage.getItem('fpp-ListenLive-listener'); } catch (e) {}
+        if (!id || !/^[A-Za-z0-9_-]{16,96}$/.test(id)) {
+            var bytes = new Uint8Array(18);
+            try {
+                if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(bytes);
+                else for (var i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+            } catch (e) {
+                for (var j = 0; j < bytes.length; j++) bytes[j] = Math.floor(Math.random() * 256);
+            }
+            id = 'll';
+            for (var k = 0; k < bytes.length; k++) id += ('0' + bytes[k].toString(16)).slice(-2);
+            try { sessionStorage.setItem('fpp-ListenLive-listener', id); } catch (e) {}
+        }
+        this.id = id;
+    },
+    url: function(url) {
+        if (!this.id) this.init();
+        return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'listener=' + encodeURIComponent(this.id);
+    },
+    notify: function(action) {
+        if (!this.id) return;
+        try {
+            if (navigator.sendBeacon) {
+                var form = new FormData();
+                form.append('listener', this.id);
+                form.append('action', action || 'release');
+                navigator.sendBeacon(this.endpoint, form);
+                return;
+            }
+        } catch (e) {}
+        try {
+            var x = new XMLHttpRequest();
+            x.open('POST', this.endpoint, true);
+            x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+            x.send('listener=' + encodeURIComponent(this.id) + '&action=' + encodeURIComponent(action || 'release'));
+        } catch (e) {}
+    },
+    release: function() { this.notify('release'); }
+};
+
 // Master clock from FPP's native MultiSync position.
 // Never compare two machines' wall clocks: Date.now() - d.wall_ms is clock
 // skew, not latency. We measure RTT with a monotonic clock and advance the
@@ -146,6 +193,9 @@ var llMasterClock = {
     transport: null,
     epoch: null,
     acquiredAt: 0,
+    jumpEpoch: 0,
+    lastPosition: null,
+    lastPositionAt: 0,
     reset: function() {
         this.samples = [];
         this.offset = null;
@@ -157,12 +207,14 @@ var llMasterClock = {
         this.transport = null;
         this.epoch = null;
         this.acquiredAt = 0;
+        this.jumpEpoch = 0;
+        this.lastPosition = null;
+        this.lastPositionAt = 0;
     },
     observe: function(d, t0, t1) {
         if (!d) return false;
-        // A track/sequence change is a new clock epoch. Record it BEFORE any
-        // position check so a transient -1 master cannot hide the switch.
-        var epoch = (d.transport && d.transport.clock_epoch) || d.clock_epoch || '';
+        // Track, sequence, repeat and seek changes are all clock epochs.
+        var epoch = d.playback_epoch || (d.transport && d.transport.clock_epoch) || d.clock_epoch || '';
         if (epoch && this.epoch && epoch !== this.epoch) {
             this.samples = [];
             this.bestSample = null;
@@ -176,6 +228,21 @@ var llMasterClock = {
         var rtt = Math.max(0, t1 - t0);
         // master_seconds is taken at server response time; add half the RTT.
         var masterAtRecv = d.master_seconds + rtt / 2000;
+        // Last-resort detection for an older native clock that does not send
+        // playback_epoch: a repeat/seek makes the master lurch away from the
+        // position predicted by monotonic local time.
+        if (this.lastPosition !== null && this.lastPositionAt > 0) {
+            var expected = this.lastPosition + (t1 - this.lastPositionAt) / 1000;
+            if (Math.abs(masterAtRecv - expected) > 1.0) {
+                this.jumpEpoch++;
+                this.samples = [];
+                this.bestSample = null;
+                this.offset = null;
+                this.acquiredAt = t1;
+            }
+        }
+        this.lastPosition = masterAtRecv;
+        this.lastPositionAt = t1;
         var offset = masterAtRecv - t1 / 1000;
         this.samples.push({ offset: offset, rtt: rtt, at: t1 });
         if (this.samples.length > 40) this.samples.shift();
@@ -283,6 +350,8 @@ var llExactAudio = {
     audible: false,
     fallbackActive: false,
     failCount: 0,
+    retryAt: 0,
+    lastError: '',
     idleCount: 0,
     endedState: false,
     chunkSeconds: 0.5,
@@ -295,11 +364,15 @@ var llExactAudio = {
     driftCount: 0,
     needPrime: true,
     lastFallbackAt: 0,
+    fallbackRetryTimer: null,
     pendingCutover: false,
     scheduled: [],
     generation: 0,
     fetching: 0,
     fetchStartedAt: 0,
+    fetchController: null,
+    playbackEpoch: null,
+    lastJumpEpoch: 0,
     anchored: false,
     mediaName: null,
     mediaKey: null,
@@ -358,7 +431,14 @@ var llExactAudio = {
             llExact.useExact = true;
             try { if (llPlayer.audio) llPlayer.audio.playbackRate = 1.0; } catch (e) {}
             llPlayer.syncNativeMute();
-            if (llPlayer.isPlaying) llExact.start();
+            // Exact off must make the native stream audible immediately, even
+            // if /stream previously failed and the element is in an error state.
+            if (llPlayer.isPlaying) {
+                if (llExactAudio.fallbackActive) llExactAudio.fallbackActive = false;
+                llPlayer.play();
+            } else {
+                llPlayer.refreshStatus();
+            }
         }
     },
 
@@ -384,8 +464,11 @@ var llExactAudio = {
         this.active = true;
         this.audible = false;
         this.fallbackActive = false;
+        this.abortFetch();
         this.fetching = 0;
         this.fetchStartedAt = 0;
+        this.playbackEpoch = null;
+        this.lastJumpEpoch = 0;
         this.anchored = false;
         this.mediaName = null;
         this.mediaKey = null;
@@ -397,6 +480,8 @@ var llExactAudio = {
         this.catchups = 0;
         this.late = 0;
         this.failCount = 0;
+        this.retryAt = 0;
+        this.lastError = '';
         this.idleCount = 0;
         this.endedState = false;
         this.polling = false;
@@ -430,9 +515,62 @@ var llExactAudio = {
             this.gain.gain.setTargetAtTime(llPlayer.isMuted ? 0 : v / 100, this.ctx.currentTime, 0.02);
         } catch (e) {}
     },
+    abortFetch: function() {
+        var c = this.fetchController;
+        this.fetchController = null;
+        if (c) { try { c.abort(); } catch (e) {} }
+    },
+    requestBlock: function(gen, url, timeoutMs) {
+        var self = this;
+        this.abortFetch();
+        var controller = (window.AbortController && !this.fallbackActive) ? new AbortController() : null;
+        this.fetchController = controller;
+        var timedOut = false;
+        var timer = setTimeout(function() {
+            timedOut = true;
+            if (controller) { try { controller.abort(); } catch (e) {} }
+        }, timeoutMs || 4000);
+        var opts = { cache: 'no-store' };
+        if (controller) opts.signal = controller.signal;
+        return fetch(url, opts).then(function(resp) {
+            if (resp.status === 204) {
+                var dur = parseFloat(resp.headers.get('X-Media-Duration'));
+                return { empty: true, duration: isNaN(dur) ? 0 : dur };
+            }
+            if (!resp.ok) {
+                // Preserve the server's error text (for example the listener
+                // limit message) so the page can tell the listener why it
+                // stopped instead of showing a generic media-fetch failure.
+                return resp.text().then(function(body) {
+                    var detail = '';
+                    try {
+                        var j = JSON.parse(body);
+                        if (j && j.error) detail = String(j.error);
+                    } catch (e) {}
+                    throw new Error(detail || ('media fetch ' + resp.status));
+                });
+            }
+            var info = {
+                sr: parseInt(resp.headers.get('X-Sample-Rate'), 10) || 44100,
+                ch: parseInt(resp.headers.get('X-Channels'), 10) || 2
+            };
+            return resp.arrayBuffer().then(function(buf) { return { buf: buf, info: info }; });
+        }).then(function(res) {
+            clearTimeout(timer);
+            if (self.fetchController === controller) self.fetchController = null;
+            return res;
+        }, function(err) {
+            clearTimeout(timer);
+            if (self.fetchController === controller) self.fetchController = null;
+            if (timedOut) throw new Error('media fetch timeout');
+            throw err;
+        });
+    },
 
     stop: function() {
         this.generation++;
+        this.abortFetch();
+        if (this.fallbackRetryTimer) { clearTimeout(this.fallbackRetryTimer); this.fallbackRetryTimer = null; }
         if (this.syncTimer) { clearInterval(this.syncTimer); this.syncTimer = null; }
         if (this.visHandler) { try { document.removeEventListener('visibilitychange', this.visHandler); } catch (e) {} this.visHandler = null; }
         this.fetching = 0;
@@ -450,22 +588,26 @@ var llExactAudio = {
         this.mediaKey = null;
         this.endedState = false;
         this.fallbackActive = false;
+        this.retryAt = 0;
         llPlayer.syncNativeMute();
         try { if (llPlayer.audio) llPlayer.audio.playbackRate = 1.0; } catch (e) {}
     },
 
     fallBackToNative: function(reason) {
         if (this.fallbackActive) return;
+        var failure = reason || this.lastError || 'no chunks';
+        this.lastError = failure;
         this.lastFallbackAt = Date.now();
         this.stop();
         this.fallbackActive = true;
         llPlayer.resumeNative();
         $('#ll_exact_status').text('exact • fallback: live stream (not frame-exact)');
-        $('#ll_exact_info').text('Web Audio could not supply audio (' + (reason || 'no chunks') + '). The live stream is playing instead — it is not frame-locked to MultiSync.').show();
+        $('#ll_exact_info').text('Web Audio could not supply audio (' + failure + '). The live stream is playing instead — it is not frame-locked to MultiSync.').show();
         setTimeout(function() { $('#ll_exact_info').fadeOut(6000); }, 6000);
-        console.warn('ListenLive: Web Audio fallback to native stream:', reason || 'no chunks');
+        console.warn('ListenLive: Web Audio fallback to native stream:', failure);
         var self = this;
-        setTimeout(function() {
+        this.fallbackRetryTimer = setTimeout(function() {
+            self.fallbackRetryTimer = null;
             if (llPlayer.isPlaying && self.fallbackActive) {
                 self.fallbackActive = false;
                 self.start(true);
@@ -483,8 +625,10 @@ var llExactAudio = {
                 if (self.active && !self.fallbackActive) {
                     self.onSync(d);
                     // Watchdog: a lost timer chain must never leave needPrime
-                    // unconsumed with an empty queue.
-                    if (self.needPrime && !self.fetching && self.anchored && !self.pendingCutover) {
+                    // unconsumed with an empty queue. Respect failure backoff so
+                    // the 4 Hz /sync poll cannot defeat bounded slow retries.
+                    if (self.needPrime && !self.fetching && self.anchored && !self.pendingCutover &&
+                        performance.now() >= self.retryAt) {
                         self.fill();
                     }
                 }
@@ -497,27 +641,38 @@ var llExactAudio = {
         var inTransition = performance.now() < this.transitionUntil;
         var key = (t && t.media_key) ? t.media_key : (d ? d.media : '');
 
-        // A new track is known, but the native clock has not settled yet. Keep
-        // the native stream audible and wait for the gate before priming; this
-        // avoids both the silent fetch window and a mid-block clock jump.
+        // A cutover must not wait seconds for a clock-settle flag. The server
+        // seeds master_seconds from fppd's elapsed time when the native clock
+        // is still catching up; prime now, then re-anchor immediately if a
+        // later playback epoch reports the clock jump.
         if (this.pendingCutover) {
             if (!d || !d.has_media || !d.media) {
                 this.status('cutover • waiting for media');
                 return;
             }
             this.lastSync = d;
-            this.transitionUntil = performance.now() + 6000;
-            if (d && d.clock_reset_pending) {
-                this.status('cutover • clock settling');
-                return;
-            }
             this.pendingCutover = false;
+            this.transitionUntil = performance.now() + 1500;
             if (typeof llPlayer !== 'undefined') llPlayer.endTrackChange();
             this.hardResync(llMasterClock.masterNow(), 'new track', this.targetLatency);
             this.fill();
             return;
         }
 
+        if (t && t.available && t.paused) {
+            // Paused is a transport state, not the end of the show. Do not let
+            // already-prefetched exact chunks keep playing while FPP is paused.
+            this.idleCount = 0;
+            if (typeof llListener !== 'undefined') llListener.release();
+            if (this.anchored) {
+                this.anchored = false;
+                this.audible = false;
+                llPlayer.syncNativeMute();
+                this.clearQueue(true);
+            }
+            this.status('paused');
+            return;
+        }
         if (t && t.available && t.playing === false) {
             // Confirm over >=1 s (4 polls). A gap between playlist items must
             // never look like the end of the show, especially in a cutover.
@@ -540,14 +695,15 @@ var llExactAudio = {
             return;
         }
         this.idleCount = 0;
-        this.failCount = 0;
         this.endedState = false;
         this.lastSync = d;
         var key = (t && t.media_key) ? t.media_key : d.media;
-        if (d.clock_reset_pending) this.transitionUntil = performance.now() + 6000;
+        var playbackEpoch = d.playback_epoch || (t && t.clock_epoch) || '';
         if (!this.anchored) {
             this.mediaKey = key;
             this.mediaName = d.media;
+            this.playbackEpoch = playbackEpoch;
+            this.lastJumpEpoch = llMasterClock.jumpEpoch;
             this.reanchor();
             this.fill();
             return;
@@ -557,8 +713,13 @@ var llExactAudio = {
             // the same "new" track and tears the queue down forever.
             this.mediaKey = key;
             this.mediaName = d.media;
-            this.transitionUntil = performance.now() + 6000;
+            this.playbackEpoch = playbackEpoch;
+            this.lastJumpEpoch = llMasterClock.jumpEpoch;
+            this.transitionUntil = performance.now() + 1500;
             this.driftCount = 0;
+            this.failCount = 0;
+            this.retryAt = 0;
+            this.lastError = '';
             if (typeof llPlayer !== 'undefined') llPlayer.markTrackChange();
             // Bridge the switch with the native stream, then stop scheduling
             // old content. armAudible() will mute native again when the first
@@ -566,15 +727,32 @@ var llExactAudio = {
             this.audible = false;
             llPlayer.syncNativeMute();
             this.clearQueue(true);
-            if (d.clock_reset_pending) {
-                this.pendingCutover = true;
-                this.status('cutover • waiting for clock');
-                return;
-            }
             if (typeof llPlayer !== 'undefined') llPlayer.endTrackChange();
             this.hardResync(llMasterClock.masterNow(), 'new track', this.targetLatency);
             this.fill();
+            return;
         }
+        // Same file repeated or seeked: playback_epoch bumps on the server, or
+        // the client clock notices the positional lurch. Re-anchor promptly.
+        var epochChanged = !!(playbackEpoch && this.playbackEpoch && playbackEpoch !== this.playbackEpoch);
+        var jumped = llMasterClock.jumpEpoch !== this.lastJumpEpoch;
+        if (epochChanged || jumped) {
+            this.playbackEpoch = playbackEpoch || this.playbackEpoch;
+            this.lastJumpEpoch = llMasterClock.jumpEpoch;
+            this.failCount = 0;
+            this.retryAt = 0;
+            this.lastError = '';
+            this.driftCount = 0;
+            this.transitionUntil = performance.now() + 1500;
+            this.audible = false;
+            llPlayer.syncNativeMute();
+            this.clearQueue(true);
+            this.hardResync(llMasterClock.masterNow(), 'repeat/seek', this.targetLatency);
+            this.fill();
+            return;
+        }
+        this.playbackEpoch = playbackEpoch || this.playbackEpoch;
+        this.lastJumpEpoch = llMasterClock.jumpEpoch;
     },
 
     reanchor: function() {
@@ -650,6 +828,7 @@ var llExactAudio = {
         if (typeof lead !== 'number') lead = this.targetLatency;
         var now = this.ctx.currentTime;
         this.generation++;
+        this.abortFetch();
         this.fetching = 0;
         this.clearQueue(true);
         this.nextSeek = m + lead;
@@ -769,6 +948,7 @@ var llExactAudio = {
     primeFill: function() {
         if (!this.active || !this.ctx || !this.anchored || this.fallbackActive) return;
         if (this.fetching === this.generation) return;
+        if (performance.now() < this.retryAt) return;
         var self = this;
         if (this.ctx.state === 'suspended') { try { this.ctx.resume(); } catch (e) {} }
         var d = this.lastSync;
@@ -778,31 +958,37 @@ var llExactAudio = {
         if (m < 0) return setTimeout(function() { self.fill(); }, 250);
         var seek = Math.max(0, Math.round((m + this.targetLatency) * 1000) / 1000);
         var duration = (d.has_duration && typeof d.duration === 'number') ? d.duration : 0;
+        if (duration > 0 && seek >= duration - 0.02) {
+            this.needPrime = true;
+            this.status('end of media');
+            return setTimeout(function() { self.fill(); }, 250);
+        }
         var want = this.blockSeconds;
         if (duration > 0 && seek + want > duration) want = Math.max(0.02, duration - seek + 0.03);
         var gen = this.generation;
-        var primeEpoch = llMasterClock.epoch || '';
+        var primeEpoch = d.playback_epoch || llMasterClock.epoch || '';
         var primeMedia = d.media;
         this.fetching = gen;
         this.fetchStartedAt = performance.now();
-        var url = 'api/plugin/fpp-ListenLive/media?file=' + encodeURIComponent(d.media) +
-                  '&seek=' + seek + '&duration=' + want + '&format=pcm';
+        var url = llListener.url('api/plugin/fpp-ListenLive/media?file=' + encodeURIComponent(d.media) +
+                  '&seek=' + seek + '&duration=' + want + '&format=pcm');
         this.status('prime');
-        fetch(url, { cache: 'no-store' }).then(function(resp) {
-            if (!resp.ok) throw new Error('media fetch ' + resp.status);
-            var info = {
-                sr: parseInt(resp.headers.get('X-Sample-Rate'), 10) || 44100,
-                ch: parseInt(resp.headers.get('X-Channels'), 10) || 2
-            };
-            return resp.arrayBuffer().then(function(buf) { return { buf: buf, info: info }; });
-        }).then(function(res) {
+        self.requestBlock(gen, url, 4000).then(function(res) {
             if (gen !== self.generation || !self.ctx) {
                 if (self.fetching === gen) self.fetching = 0;
                 return;
             }
+            if (res.empty) {
+                self.fetching = 0;
+                self.needPrime = true;
+                self.status('end of media');
+                setTimeout(function() { self.fill(); }, 250);
+                return;
+            }
             var sr = res.info.sr, ch = res.info.ch;
             if (ch < 1 || ch > 2 || sr < 8000) throw new Error('bad PCM headers');
-            if ((primeEpoch && llMasterClock.epoch && llMasterClock.epoch !== primeEpoch) ||
+            var currentEpoch = (self.lastSync && (self.lastSync.playback_epoch || llMasterClock.epoch)) || '';
+            if ((primeEpoch && currentEpoch && currentEpoch !== primeEpoch) ||
                 (self.lastSync && self.lastSync.media !== primeMedia)) {
                 // Media changed while the block was decoding: discard it and
                 // re-prime from the current master instead of scheduling stale
@@ -813,13 +999,26 @@ var llExactAudio = {
                 setTimeout(function() { self.fill(); }, 10);
                 return;
             }
-            // Anchor at read time, not at fetch-start time.
+            // Anchor at read time and discard the prefix that elapsed while the
+            // request was in flight, so content time matches master time.
             var m2 = llMasterClock.masterNow();
             if (m2 < 0) m2 = m;
+            var targetSeek = Math.max(0, m2 + self.targetLatency);
+            var skip = targetSeek - seek;
+            var pcm = new Int16Array(res.buf);
+            var totalFrames = Math.floor(pcm.length / ch);
+            var skipFrames = Math.max(0, Math.round(skip * sr));
+            if (skip < -0.02 || skipFrames >= totalFrames - 64) {
+                self.fetching = 0;
+                self.needPrime = true;
+                self.status('re-prime');
+                setTimeout(function() { self.fill(); }, 10);
+                return;
+            }
+            if (skipFrames > 0) pcm = pcm.subarray(skipFrames * ch);
             self.clearQueue(true);
-            var startSeek = m2 + self.targetLatency;
             var startWhen = self.ctx.currentTime + self.targetLatency;
-            if (!self.scheduleBlock(new Int16Array(res.buf), sr, ch, startWhen, startSeek)) {
+            if (!self.scheduleBlock(pcm, sr, ch, startWhen, targetSeek)) {
                 throw new Error('prime returned no slices');
             }
             if (self.ctx.state === 'suspended') {
@@ -830,6 +1029,8 @@ var llExactAudio = {
             }
             self.fetching = 0;
             self.failCount = 0;
+            self.retryAt = 0;
+            self.lastError = '';
             self.needPrime = false;
             self.status();
             setTimeout(function() { self.fill(); }, 30);
@@ -837,18 +1038,23 @@ var llExactAudio = {
             if (self.fetching === gen) self.fetching = 0;
             if (gen !== self.generation || !self.ctx) return;
             self.failCount++;
-            console.warn('ListenLive: PCM prime failed', e && e.message ? e.message : e);
-            if (self.failCount >= 5) { self.fallBackToNative(e && e.message ? e.message : 'prime failed'); return; }
-            setTimeout(function() { self.fill(); }, 300 * self.failCount);
+            self.lastError = e && e.message ? e.message : 'prime failed';
+            console.warn('ListenLive: PCM prime failed', self.lastError);
+            if (self.failCount >= 5) { self.fallBackToNative(self.lastError); return; }
+            var delay = Math.min(3000, 300 * self.failCount);
+            self.retryAt = performance.now() + delay;
+            setTimeout(function() { self.retryAt = 0; self.fill(); }, delay);
         });
     },
 
     fill: function() {
         if (!this.active || !this.ctx || !this.anchored || this.fallbackActive) return;
         if (this.pendingCutover) return;
+        if (performance.now() < this.retryAt) return;
         if (this.needPrime) { this.primeFill(); return; }
         // Watchdog first: a hung fetch must not stall the scheduler forever.
         if (this.fetching && this.fetchStartedAt && (performance.now() - this.fetchStartedAt) > 4000) {
+            this.abortFetch();
             this.generation++;
             this.fetching = 0;
         }
@@ -882,18 +1088,18 @@ var llExactAudio = {
         var gen = this.generation;
         this.fetching = gen;
         this.fetchStartedAt = performance.now();
-        var url = 'api/plugin/fpp-ListenLive/media?file=' + encodeURIComponent(d.media) +
-                  '&seek=' + seek + '&duration=' + want + '&format=pcm';
-        fetch(url, { cache: 'no-store' }).then(function(resp) {
-            if (!resp.ok) throw new Error('media fetch ' + resp.status);
-            var info = {
-                sr: parseInt(resp.headers.get('X-Sample-Rate'), 10) || 44100,
-                ch: parseInt(resp.headers.get('X-Channels'), 10) || 2
-            };
-            return resp.arrayBuffer().then(function(buf) { return { buf: buf, info: info }; });
-        }).then(function(res) {
+        var url = llListener.url('api/plugin/fpp-ListenLive/media?file=' + encodeURIComponent(d.media) +
+                  '&seek=' + seek + '&duration=' + want + '&format=pcm');
+        self.requestBlock(gen, url, 4000).then(function(res) {
             if (gen !== self.generation || !self.ctx) {
                 if (self.fetching === gen) self.fetching = 0;
+                return;
+            }
+            if (res.empty) {
+                self.fetching = 0;
+                self.needPrime = true;
+                self.status('end of media');
+                setTimeout(function() { self.fill(); }, 250);
                 return;
             }
             var sr = res.info.sr, ch = res.info.ch;
@@ -912,16 +1118,21 @@ var llExactAudio = {
             }
             self.fetching = 0;
             self.failCount = 0;
+            self.retryAt = 0;
+            self.lastError = '';
             self.status();
             setTimeout(function() { self.fill(); }, 30);
         }).catch(function(e) {
             if (self.fetching === gen) self.fetching = 0;
-            if (gen !== self.generation) return;
+            if (gen !== self.generation || !self.ctx) return;
             self.failCount++;
-            console.warn('ListenLive: PCM chunk failed', e && e.message ? e.message : e);
-            if (self.failCount >= 5) { self.fallBackToNative(e && e.message ? e.message : 'chunk failed'); return; }
+            self.lastError = e && e.message ? e.message : 'chunk failed';
+            console.warn('ListenLive: PCM chunk failed', self.lastError);
+            if (self.failCount >= 5) { self.fallBackToNative(self.lastError); return; }
             self.needPrime = true;
-            setTimeout(function() { self.fill(); }, 300);
+            var delay = Math.min(3000, 300 * self.failCount);
+            self.retryAt = performance.now() + delay;
+            setTimeout(function() { self.retryAt = 0; self.fill(); }, delay);
         });
     },
 
@@ -980,8 +1191,10 @@ var llPlayer = {
     lastMediaAnnouncedAtMono: null,
     lastElapsedHalf: null,
     lastDuHalf: null,
-    // Append cache buster to force reconnect without browser cache
-    buildUrl: function() { return llPlayer.streamUrl + '?t=' + Date.now(); },
+    // Append cache buster and this page's shared listener lease id.
+    buildUrl: function() {
+        return llListener.url(llPlayer.streamUrl + '?t=' + Date.now());
+    },
     // Exact Web Audio is the primary transport whenever it is selected and has
     // not fallen back. In that mode the native <audio> stream is only a warm
     // bridge/fallback: a 503/non-audio /stream response is expected when live
@@ -1020,6 +1233,7 @@ var llPlayer = {
         clearTimeout(llPlayer.reconnectTimer);
         llPlayer.setUserPaused(false);
         llPlayer.autoPlayBlocked = false;
+        if (typeof llExactAudio !== 'undefined') llExactAudio.lastError = '';
         $('#ll_enable_audio').hide();
         llPlayer.reconnectAttempts = 0;
         llPlayer.trackChangePending = false;
@@ -1040,12 +1254,13 @@ var llPlayer = {
     syncNativeMute: function() {
         if (!llPlayer.audio) return;
         var webAudioAudible = !!(llExactAudio.active && llExactAudio.audible && !llExactAudio.fallbackActive);
-        // While Web Audio is audible the native stream stays connected but
-        // muted. Pausing/reloading it at every cutover costs a stream-start
-        // buffer; keeping it live means unmuting is instantaneous and there is
-        // never stale buffered audio to replay. The 'playing' handler is
-        // idempotent, so the extra engine events are harmless.
+        var v = parseInt(document.getElementById('ll_vol') ? document.getElementById('ll_vol').value : 80, 10);
+        if (isNaN(v)) v = 80;
+        // Single source of truth for volume/mute across native audio and Web
+        // Audio: mute zeroes the effective gain without overwriting the slider.
+        try { llPlayer.audio.volume = v / 100; } catch(e) {}
         try { llPlayer.audio.muted = llPlayer.isMuted || webAudioAudible; } catch(e) {}
+        try { if (llExactAudio.gain) llExactAudio.applyGain(); } catch(e) {}
     },
     resumeNative: function() {
         // Called only by fallBackToNative(). The native element may have ended
@@ -1088,6 +1303,22 @@ var llPlayer = {
         clearTimeout(llPlayer.trackChangeTimeout);
         llPlayer.trackChangeTimeout = setTimeout(function(){ llPlayer.trackChangePending = false; }, 6000);
     },
+    onFppPaused: function() {
+        // FPP paused the show, not the user. Stop our output but leave
+        // userPaused false so resuming FPP auto-starts listening again.
+        llPlayer.isPlaying = false;
+        llPlayer.suppressNativePause = true;
+        try { llExactAudio.stop(); } catch(e) {}
+        try { llExact.stop(); } catch(e) {}
+        llListener.release();
+        try { llPlayer.audio.pause(); } catch(e) {}
+        setTimeout(function(){ llPlayer.suppressNativePause = false; }, 250);
+        $('#ll_badge').removeClass('ll-badge-live ll-badge-warn').addClass('ll-badge-idle').text('Paused');
+        $('#ll_wave').addClass('paused');
+        $('#ll_btn_play').val('▶ Play');
+        $('#ll_btn_play').attr('onclick', 'llPlayer.play();');
+        $('#ll_status_text').html('<span class="text-secondary">FPP playback paused</span>');
+    },
     // FPP reports the show ended. Stop everything cleanly so the native stream
     // cannot fire reconnect/error events while there is nothing to play. A new
     // playlist still auto-starts because userPaused/autoPlayBlocked are cleared.
@@ -1114,6 +1345,7 @@ var llPlayer = {
         try { llExactAudio.lastFallbackAt = 0; } catch(e) {}
         try { llExactAudio.stop(); } catch(e) {}
         try { llExact.stop(); } catch(e) {}
+        llListener.release();
         try {
             llPlayer.audio.pause();
             llPlayer.audio.removeAttribute('src');
@@ -1138,6 +1370,7 @@ var llPlayer = {
     },
 
     init: function() {
+        llListener.init();
         llPlayer.audio = document.getElementById('ll_audio');
         // Mute is never persisted: every page load starts audible.
         llPlayer.isMuted = false;
@@ -1165,14 +1398,18 @@ var llPlayer = {
         $('#ll_exact_toggle').prop('checked', llExactAudio.useAudio);
         llPlayer.syncNativeMute();
         llPlayer.audio.addEventListener('playing', function() {
-            llPlayer.markLive();
+            // A muted bridge is not audible output; LIVE is set by the exact
+            // engine when its first Web Audio block actually sounds.
+            if (!llPlayer.audio.muted && !llPlayer.audio.paused && llPlayer.audio.readyState >= 2) {
+                llPlayer.markLive();
+            }
             try { if (llExact.useExact) llExact.start(); } catch(e) {}
             try { if (llExactAudio.useAudio) llExactAudio.start(); } catch(e) {}
         });
         llPlayer.audio.addEventListener('pause', function() {
             // Suspended on purpose because Web Audio is audible, or this is a
-            // reconnect/seek, not a user Pause.
-            if (llPlayer.nativeSuspended || llPlayer.suppressNativePause) return;
+            // reconnect/seek or an intentionally muted bridge, not a user Pause.
+            if (llPlayer.nativeSuspended || llPlayer.suppressNativePause || llPlayer.nativeIsBridge()) return;
             // Only mark as paused if not ended and not seeking reconnect
             if (!llPlayer.audio.ended && !llPlayer.reconnecting) {
                 llPlayer.isPlaying = false;
@@ -1184,6 +1421,7 @@ var llPlayer = {
                 try { llExact.stop(); } catch(e) {}
                 try { llExactAudio.stop(); } catch(e) {}
                 try { if (llPlayer.audio) llPlayer.audio.playbackRate = 1.0; } catch(e) {}
+                llListener.release();
                 $('#ll_timing').hide();
                 if ('mediaSession' in navigator) { try { navigator.mediaSession.metadata = null; } catch(e) {} }
                 $('#ll_badge').removeClass('ll-badge-live').addClass('ll-badge-idle').text('Paused');
@@ -1265,6 +1503,10 @@ var llPlayer = {
                 if (llPlayer.reconnectAttempts > 8) {
                     $('#ll_status_text').html('<span class="text-danger">Gave up after multiple errors — click Play to retry</span>');
                     llPlayer.isPlaying = false;
+                    $('#ll_badge').removeClass('ll-badge-live ll-badge-idle').addClass('ll-badge-warn').text('Error');
+                    $('#ll_wave').addClass('paused');
+                    $('#ll_btn_play').val('▶ Play');
+                    $('#ll_btn_play').attr('onclick', 'llPlayer.play();');
                     return;
                 }
                 var backoff = Math.min(8000, 1000 * Math.pow(1.5, llPlayer.reconnectAttempts - 1));
@@ -1321,6 +1563,8 @@ var llPlayer = {
             }
         });
         llPlayer.installGestureRetry();
+        window.addEventListener('pagehide', function() { llListener.release(); });
+        window.addEventListener('beforeunload', function() { llListener.release(); });
         llPlayer.refreshStatus();
         // 1 Hz: /status is only display state. The exact clock polls /sync at
         // 4 Hz on its own; doubling up on status was pure CPU load.
@@ -1347,26 +1591,18 @@ var llPlayer = {
         // the native stream stays audible. Start/reuse Web Audio from this
         // play path too (Pause → Play, or live stream temporarily down).
         // Resume native when paused so the muted fallback stays warm.
+        // Explicit Play always opens a fresh live stream. Reusing a failed or
+        // paused element keeps its old error/buffer and makes recovery appear
+        // to do nothing.
+        a.src = llPlayer.buildUrl();
+        a.load();
         if (llExactAudio.useAudio) {
             llPlayer.syncNativeMute();
-            if (!a.src || a.src === window.location.href) {
-                a.src = llPlayer.buildUrl();
-                a.load();
-                var p2 = a.play(); if (p2 && p2.catch) p2.catch(function(e){ llPlayer.handleNativeStreamError(e); });
-            } else if (a.paused) {
-                var p3 = a.play(); if (p3 && p3.catch) p3.catch(function(e){ llPlayer.handleNativeStreamError(e); });
-            } else if (!llExactAudio.ctx) {
-                // Already playing but exact engine gone (e.g. after error) — start now
-                llExactAudio.start(true);
-            }
+            var p2 = a.play(); if (p2 && p2.catch) p2.catch(function(e){ llPlayer.handleNativeStreamError(e); });
             llPlayer.initialConnect = true;
             clearTimeout(llPlayer.initialConnectTimer);
             llPlayer.initialConnectTimer = setTimeout(function(){ llPlayer.initialConnect = false; }, 5000);
             return;
-        }
-        if (!a.src || a.src === window.location.href) {
-            a.src = llPlayer.buildUrl();
-            a.load();
         }
         llPlayer.initialConnect = true;
         clearTimeout(llPlayer.initialConnectTimer);
@@ -1458,10 +1694,11 @@ var llPlayer = {
         var name = e && e.name ? e.name : '';
         var blocked = !!(name === 'NotAllowedError' || name === 'SecurityError');
         var msg;
+        var prior = (typeof llExactAudio !== 'undefined' && llExactAudio.lastError) ? String(llExactAudio.lastError) : '';
         if (blocked) {
             msg = 'Audio is blocked until you tap Play (browser autoplay policy).';
-        } else if (name === 'NotSupportedError') {
-            msg = 'Live stream unavailable (' + (e && e.message ? e.message : 'unsupported source') +
+        } else if (name === 'NotSupportedError' || prior) {
+            msg = 'Live stream unavailable (' + (prior || (e && e.message ? e.message : 'unsupported source')) +
                 ') — check Diagnostics/Logs, enable Exact sync if available, then click Play again.';
         } else {
             msg = 'Playback failed: ' + (e && e.message ? e.message : 'unknown error') + ' — click Play again.';
@@ -1478,7 +1715,7 @@ var llPlayer = {
     enableAudioFromGesture: function() {
         if (Date.now() - llPlayer.lastGestureStart < 500) return;
         llPlayer.lastGestureStart = Date.now();
-        $('#ll_enable_audio').hide();
+        // Keep the prompt visible until markLive() confirms audible output.
         llPlayer.autoPlayBlocked = false;
         llPlayer.setUserPaused(false);
         if (llExactAudio.ctx && llExactAudio.ctx.state === 'suspended') {
@@ -1492,12 +1729,22 @@ var llPlayer = {
         // must leave the native stream paused along with the rest of playback.
         llPlayer.isPlaying = false;
         llPlayer.setUserPaused(true);
+        try { llExact.stop(); } catch(e) {}
         try { llExactAudio.stop(); } catch(e) {}
+        llListener.release();
         llPlayer.audio.pause();
         llPlayer.trackChangePending = false;
         clearTimeout(llPlayer.trackChangeTimeout);
         clearTimeout(llPlayer.stalledTimer);
         clearTimeout(llPlayer.waitingTimer);
+        $('#ll_badge').removeClass('ll-badge-live ll-badge-warn').addClass('ll-badge-idle').text('Paused');
+        $('#ll_wave').addClass('paused');
+        $('#ll_btn_play').val('▶ Play');
+        $('#ll_btn_play').attr('onclick', 'llPlayer.play();');
+        $('#ll_status_text').html('<span class="text-secondary">Paused</span>');
+        $('#ll_timing').hide();
+        $('#ll_enable_audio').hide();
+        if ('mediaSession' in navigator) { try { navigator.mediaSession.metadata = null; } catch(e) {} }
     },
 
     stop: function() {
@@ -1505,6 +1752,7 @@ var llPlayer = {
         llPlayer.setUserPaused(true);
         try { llExact.stop(); } catch(e) {}
         try { llExactAudio.stop(); } catch(e) {}
+        llListener.release();
         try { if (llPlayer.audio) llPlayer.audio.playbackRate = 1.0; } catch(e) {}
         llPlayer.audio.pause();
         try { llPlayer.audio.removeAttribute('src'); } catch(e) {}
@@ -1520,6 +1768,7 @@ var llPlayer = {
         $('#ll_status_text').html('<span class="text-secondary">Stopped</span>');
         $('#ll_btn_play').val('▶ Play');
         $('#ll_btn_play').attr('onclick', 'llPlayer.play();');
+        $('#ll_enable_audio').hide();
     },
 
     reconnect: function(force) {
@@ -1556,31 +1805,22 @@ var llPlayer = {
     setVolume: function(v) {
         v = parseInt(v, 10);
         if (isNaN(v)) return;
-        llPlayer.audio.volume = v / 100;
+        v = Math.max(0, Math.min(100, v));
         document.getElementById('ll_vol_label').textContent = v + '%';
         localStorage.setItem('fpp-ListenLive-volume', v);
         if (v > 0 && llPlayer.isMuted) {
             llPlayer.isMuted = false;
             $('#ll_mute_btn').val('Mute');
         }
-        try { if (llExactAudio.gain) llExactAudio.applyGain(); } catch(e) {}
+        llPlayer.syncNativeMute();
     },
 
     toggleMute: function() {
-        if (llPlayer.isMuted) {
-            llPlayer.isMuted = false;
-            $('#ll_mute_btn').val('Mute');
-            var v = document.getElementById('ll_vol').value;
-            llPlayer.audio.volume = v / 100;
-            llPlayer.syncNativeMute();
-            try { if (llExactAudio.gain) llExactAudio.applyGain(); } catch(e) {}
-        } else {
-            llPlayer.preMuteVol = document.getElementById('ll_vol').value;
-            llPlayer.isMuted = true;
-            $('#ll_mute_btn').val('Unmute');
-            try { if (llExactAudio.gain) llExactAudio.applyGain(); } catch(e) {}
-            llPlayer.syncNativeMute();
-        }
+        llPlayer.isMuted = !llPlayer.isMuted;
+        $('#ll_mute_btn').val(llPlayer.isMuted ? 'Unmute' : 'Mute');
+        // Unmute keeps the slider value and never resets it to a stale
+        // pre-mute value; syncNativeMute applies both native and exact gains.
+        llPlayer.syncNativeMute();
     },
 
     formatTime: function(sec) {
@@ -1633,12 +1873,19 @@ var llPlayer = {
                 var np = d.now_playing || {};
                 var settings = d.settings || {};
                 var fppdReachable = !!d.fpp_status;
-                var isBackgroundPlaying = !!(d.background_status && d.background_status.backgroundMusicRunning) || !!(d.afterhours_status && d.afterhours_status.status);
+                var bgPlaying = !!(d.background_status && (d.background_status.backgroundMusicRunning ||
+                    d.background_status.isPlaying || d.background_status.playing));
+                var isBackgroundPlaying = bgPlaying || !!d.afterhours_playing;
 
                 // Badge based on FPP status + background/after-hours
                 var statusName = (s.status_name || s.status || '').toString().toLowerCase();
                 var fppPlaying = statusName.indexOf('playing') !== -1 || statusName.indexOf('active') !== -1;
+                var fppPaused = statusName === 'paused' || statusName === 'pause';
                 var isPlaying = fppPlaying || isBackgroundPlaying;
+                if (!settings.enabled) isPlaying = false;
+                if (fppPaused && llPlayer.isPlaying && llPlayer.onFppPaused) {
+                    llPlayer.onFppPaused();
+                }
 
                 // Clean shutdown when FPP finishes and there is no background
                 // music. Three consecutive 1 Hz polls avoid stopping during the
@@ -1648,7 +1895,7 @@ var llPlayer = {
                 var plName = typeof rawPl === 'string' ? rawPl : (rawPl && rawPl.playlist ? rawPl.playlist : '');
                 var hasMediaNow = !!((s.current_song && s.current_song !== 'false') ||
                     (s.current_sequence && s.current_sequence !== 'false') || plName);
-                var isFppIdle = !fppPlaying && !isBackgroundPlaying && !hasMediaNow;
+                var isFppIdle = !fppPlaying && !fppPaused && !isBackgroundPlaying && !hasMediaNow;
                 llPlayer.fppIdle = isFppIdle;
                 if (isFppIdle) {
                     if (++llPlayer.idleStatusCount >= 3 && llPlayer.isPlaying &&
@@ -1659,7 +1906,9 @@ var llPlayer = {
                     llPlayer.idleStatusCount = 0;
                 }
                 if (!llPlayer.isPlaying) {
-                    if (isPlaying) {
+                    if (fppPaused) {
+                        $('#ll_badge').removeClass('ll-badge-live ll-badge-idle ll-badge-warn').addClass('ll-badge-idle').text('Paused');
+                    } else if (isPlaying) {
                         var label = isBackgroundPlaying && !s.current_song ? 'Background Playing' : 'FPP Playing';
                         $('#ll_badge').removeClass('ll-badge-idle ll-badge-live ll-badge-warn').addClass('ll-badge-warn').text(label);
                     } else {
@@ -1685,7 +1934,7 @@ var llPlayer = {
                 // already on air when the page opens (or starts later), begin
                 // listening without a click. An explicit Pause and a browser
                 // autoplay block both suppress further attempts.
-                if (settings.enabled && isPlaying && media && media !== 'false' &&
+                if (settings.enabled && isPlaying && !fppPaused && media && media !== 'false' &&
                     !llPlayer.isPlaying && !llPlayer.userPaused &&
                     !llPlayer.autoPlayBlocked && !llPlayer.reconnecting) {
                     llPlayer.autoPlay();
@@ -1722,7 +1971,9 @@ var llPlayer = {
                         }
                     }
                     $('#ll_nowplaying').text(media);
-                    $('#ll_elapsed').text((elapsed || '0') + (remaining ? ' / ' + remaining : ''));
+                    var shownTotal = durationForBar || (typeof remaining === 'number' ? (parseFloat(elapsed) || 0) + remaining : 0);
+                    $('#ll_elapsed').text(llPlayer.formatTime(parseFloat(elapsed) || 0) +
+                        (shownTotal > 0 ? ' / ' + llPlayer.formatTime(shownTotal) : ''));
                     // Update custom timing bar + Media Session only when playing
                     var displayElapsed = elapsed;
                     var displayDuration = durationForBar;
@@ -1813,6 +2064,8 @@ var llPlayer = {
                     // Keep "Track changed — re-syncing..." until new stream starts
                 } else if (!settings.enabled) {
                     $('#ll_status_text').html('<span class="text-danger">Plugin disabled — enable in Config tab</span>');
+                } else if (fppPaused) {
+                    $('#ll_status_text').html('<span class="text-secondary">FPP playback paused</span>');
                 } else if (llPlayer.isPlaying) {
                     $('#ll_status_text').html(llPlayer.streamingStatusHtml() + (fppdReachable ? '' : ' <span class="text-warning" style="font-size:12px;">(FPPD unreachable)</span>') + (isBackgroundPlaying ? ' <span class="text-secondary" style="font-size:12px;">(background)</span>' : ''));
                 } else {
@@ -1860,8 +2113,8 @@ var llPlayer = {
                     var fm = d.fallback_media;
                     html += '<tr><td style="padding:4px;"><b>Detected media (display only):</b></td><td style="padding:4px;">' + escHtml(fm.type + ': ' + fm.media) + (fm.path ? ' <span class="text-secondary">(' + escHtml(fm.path) + ')</span>' : ' <span class="text-secondary">(file not found for exact sync; live fallback available)</span>') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="Detected media from FPP status, BackgroundMusic, or AfterHours. Display only — exact sync plays FPP\'s current media when available; the live fallback captures FPP\'s audio output."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
                 }
-                if (d.background_status) html += '<tr><td style="padding:4px;"><b>BackgroundMusic:</b></td><td style="padding:4px;"><span class="text-success">Plugin responding</span> <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="BackgroundMusic plugin responded to status check. Plays during idle and is included in live fallback capture via PipeWire."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
-                if (d.afterhours_status) html += '<tr><td style="padding:4px;"><b>AfterHours:</b></td><td style="padding:4px;"><span class="text-success">Plugin responding</span> <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="AfterHours plugin responded to status check. Its stream metadata is shown for status display when FPP is idle; the live fallback streams FPP audio output."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
+                if (d.background_installed) html += '<tr><td style="padding:4px;"><b>BackgroundMusic:</b></td><td style="padding:4px;">' + (d.background_responding ? '<span class="text-success">Plugin responding</span>' : '<span class="text-warning">Installed, not responding</span>') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="BackgroundMusic plugin status. Plays during idle and is included in live fallback capture via PipeWire."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
+                if (d.afterhours_installed) html += '<tr><td style="padding:4px;"><b>AfterHours:</b></td><td style="padding:4px;">' + (d.afterhours_responding ? '<span class="text-success">Plugin responding</span>' : '<span class="text-warning">Installed, not responding</span>') + ' <span data-bs-toggle="tooltip" data-bs-html="true" data-bs-title="AfterHours plugin status. Its stream metadata is shown for status display when FPP is idle; the live fallback streams FPP audio output."><img src="images/redesign/help-icon.svg" class="icon-help" alt="help"></span></td></tr>';
                 html += '<tr><td style="padding:4px;"><b>Stream URL:</b></td><td style="padding:4px;"><code>api/plugin/fpp-ListenLive/stream</code> <a href="api/plugin/fpp-ListenLive/stream" target="_blank" style="margin-left:8px;">Open directly</a></td></tr>';
                 if (!det.ffmpeg) {
                     html += '<tr><td colspan="2" style="padding:8px;"><span class="text-warning">FFmpeg is required for live fallback capture and exact-sync chunk transcodes. Reinstall the plugin via the FPP Plugin Manager to install its declared ffmpeg dependency.</span></td></tr>';

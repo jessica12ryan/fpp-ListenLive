@@ -45,12 +45,12 @@ $showDevTab = $uiLevel >= 3;
 
             <h3>Quick Start</h3>
             <ol>
-                <li>Install the plugin via <b>Content Setup → Plugin Manager</b> (or from the JSON URL).</li>
+                <li>Install the plugin from <b>Content Setup → Plugin Manager</b> by finding <b>Listen Live</b> in the available plugins list.</li>
                 <li>Enable <b>MultiSync</b> under FPP Settings → MultiSync if you want exact sync across players/remotes.</li>
                 <li>Open <b>Status/Control → Listen Live</b> for the player (or <b>Content Setup → Listen Live</b> for Config).</li>
                 <li>Start a playlist / schedule so audio is playing.</li>
-                <li>Playback starts automatically when FPP is playing (tap <b>Tap to start audio</b> if the browser blocks autoplay). Exact frame sync is on by default on your first visit; the status beside the player shows sync state and drift.</li>
-                <li>Adjust <b>Volume</b> with the slider. It is remembered per browser in <code>localStorage</code>; <b>mute is never remembered</b> — every page load starts unmuted.</li>
+                <li>Playback starts automatically when FPP is playing (tap <b>Tap to start audio</b> if the browser blocks autoplay; the prompt stays visible until sound is audible). Exact frame sync is on by default on your first visit; the status beside the player shows sync state and drift. When FPP pauses, playback stops and resumes when FPP resumes.</li>
+                <li>Adjust <b>Volume</b> with the slider. It is remembered per browser in <code>localStorage</code>; <b>mute is never remembered</b> — every page load starts unmuted. Up to four active listeners can play at once; a page shares one slot across exact <code>/media</code> chunks and <code>/stream</code>.</li>
             </ol>
 
             <hr>
@@ -60,7 +60,7 @@ $showDevTab = $uiLevel >= 3;
             <ul>
                 <li><b>Enable Live Streaming</b> — turn the stream on/off. When off, <code>/stream</code> and <code>/media</code> return HTTP 503.</li>
                 <li><b>Audio Source</b> — <code>Auto</code> (default) uses only PipeWire/PulseAudio monitor sources or ALSA loopback; <code>PulseAudio</code> or <code>ALSA</code> uses the source/device entered below, which may be a physical microphone or line-in input. These options affect the live MP3 stream, not the exact Web Audio path.</li>
-                <li><b>Pulse Source / ALSA Device</b> — leave as <code>auto</code>/<code>default</code> unless you know the exact source or device name; explicit selections can target a physical input.</li>
+                <li><b>Pulse Source / ALSA Device</b> — leave as <code>auto</code>/<code>default</code> unless you know the exact source or device name; explicit selections can target a physical input. Save validates explicit names against the devices detected on this host and rejects unknown names; <code>auto</code>/<code>default</code> remain valid if detection is unavailable.</li>
                 <li><b>Bitrate / Sample Rate / Channels</b> — defaults <code>128k / 44100 Hz / Stereo</code> balance quality and CPU.</li>
             </ul>
             <p>Click <b>Save Settings</b>, then <b>Test Capture</b> to verify FFmpeg can open the chosen source (a ~3-second low-priority, in-memory probe). The <b>Exact frame sync</b> toggle is on the <b>Listen</b> page next to the player.</p>
@@ -78,10 +78,15 @@ $showDevTab = $uiLevel >= 3;
             </p>
             <p>
                 If the native sync library or MultiSync is unavailable, a PHP status-poll fallback keeps playback working but is
-                labeled not frame-exact. If Web Audio cannot fetch/decode blocks (no media file, decode failures), after repeated
-                failures the player switches to <code>api/plugin/fpp-ListenLive/stream</code>, which captures live audio
-                (PipeWire/PulseAudio monitor or ALSA loopback by default, or the explicitly selected device) as MP3. The UI labels this
-                <b>best-effort / NOT frame-exact</b> because browser buffering adds unmeasured latency.
+                labeled not frame-exact; track changes still follow FPP's reported position promptly. If Web Audio cannot fetch/decode
+                blocks (no media file, decode failures), after repeated failures the player switches to
+                <code>api/plugin/fpp-ListenLive/stream</code>, which captures live audio (PipeWire/PulseAudio monitor or ALSA loopback
+                by default, or the explicitly selected device) as MP3, shows what went wrong, retries exact sync slowly, and labels the
+                live stream <b>best-effort / NOT frame-exact</b> because browser buffering adds unmeasured latency. Requests never seek
+                past the end of a repeated song; same-file repeats and seeks are followed within a second or two. When FPP pauses,
+                playback stops and resumes when FPP resumes. Up to four active listeners can play at once (one slot per page shared by
+                <code>/media</code> and <code>/stream</code>; direct clients like VLC get a per-request slot). Volatile runtime state is
+                kept in RAM rather than on the SD card.
             </p>
 
             <hr>
@@ -128,7 +133,7 @@ $showDevTab = $uiLevel >= 3;
             <p>You can open the raw stream in VLC: <code>http://&lt;fpp-host&gt;/api/plugin/fpp-ListenLive/stream</code>. Remember: best-effort monitoring, not frame-locked.</p>
 
             <h4>Privacy</h4>
-            <p>Audio is captured on the FPP host and streamed to your browser on the LAN. The browser never requests camera or microphone permission, and no camera is used. Auto capture uses only a PipeWire/PulseAudio monitor or an ALSA loopback; explicitly selecting PulseAudio/ALSA in Config can capture a physical microphone or line-in input, so the plugin declares microphone access with no storage. Captured audio is streamed only to browsers on your LAN and is never written to disk. The plugin has no telemetry, advertising, or donations and sends nothing off-box itself. Exact sync streams media files from FPP's media tree to browsers on your LAN; the live fallback captures FPP's audio output. Your browser stores volume and Exact-sync preferences; mute is never saved.</p>
+            <p>Audio is captured on the FPP host and streamed to your browser on the LAN. The browser never requests camera or microphone permission, and no camera is used. Auto capture uses only a PipeWire/PulseAudio monitor or an ALSA loopback; explicitly selecting PulseAudio/ALSA in Config can capture a physical microphone or line-in input, so the plugin declares microphone access with no storage. Save validates explicit device names against detected hardware. Captured audio is streamed only to browsers on your LAN and is never written to disk. The plugin has no telemetry, advertising, or donations and sends nothing off-box itself (only localhost FPP and optional plugin APIs are queried). Exact sync streams media files from FPP's media tree to browsers on your LAN; the live fallback captures FPP's audio output. Volatile runtime state lives in RAM; duration metadata, settings, and logs stay on the FPP host. Your browser stores volume and Exact-sync preferences in localStorage, plus an ephemeral listener-slot ID in sessionStorage; mute is never saved.</p>
 
             <hr>
 

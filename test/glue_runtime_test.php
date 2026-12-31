@@ -112,6 +112,9 @@ namespace {
     }
     function rt_case($name) { global $rt_case; $rt_case = $name; }
 
+    $stateDir = \LLRuntimeTest\fppListenLiveGetStateDir();
+    if (!is_dir($stateDir)) @mkdir($stateDir, 0700, true);
+
     // ---------------- 1. registered endpoints ----------------
     rt_case('endpoints');
     $endpoints = \LLRuntimeTest\getEndpointsfppListenLive();
@@ -122,7 +125,7 @@ namespace {
         $names[] = isset($ep['endpoint']) ? (string)$ep['endpoint'] : '';
     }
     foreach (['status', 'diagnostics', 'nowplaying', 'stream', 'media', 'save',
-              'test', 'icon', 'logs', 'sync', 'clock'] as $expected) {
+              'test', 'icon', 'logs', 'sync', 'clock', 'listener'] as $expected) {
         rt_check(in_array($expected, $names, true), "endpoint '$expected' is registered");
     }
     rt_check(!in_array('check-updates', $names, true),
@@ -154,6 +157,51 @@ namespace {
              'source defaults to auto');
     rt_check(isset($defaults['volume']) && (int)$defaults['volume'] === 100,
              'volume defaults to 100');
+
+    // ---------------- 2b. explicit capture devices are validated ----------------
+    rt_case('device validation');
+    @mkdir($stateDir, 0700, true);
+    $detFile = $stateDir . '/ll_detection.json';
+    file_put_contents($detFile, json_encode([
+        '_cache_v' => 6,
+        'ffmpeg' => true, 'ffmpeg_path' => '/usr/bin/ffmpeg', 'ffmpeg_pipewire' => true,
+        'parec' => true, 'pulse' => true, 'pulse_sources' => ['good.monitor'],
+        'active_monitors' => ['good.monitor'], 'pipewire' => true,
+        'pipewire_sources' => ['fpp_group_default.monitor'],
+        'alsa' => true, 'alsa_devices' => ['default', 'hw:1,0'],
+        'has_fpp_group' => true, 'liveAvailable' => true, 'exactAvailable' => true,
+        'pipewire_required' => false, 'runtime_env' => '',
+    ]));
+    $_POST = ['pulse_source' => 'bad source!', 'alsa_device' => 'default'];
+    $GLOBALS['ll_json'] = [];
+    $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
+    rt_check(is_array($r) && empty($r['success']) && stripos((string)($r['error'] ?? ''), 'Invalid') !== false,
+             'invalid capture device characters are rejected');
+    $_POST = ['pulse_source' => 'missing.monitor', 'alsa_device' => 'default'];
+    $GLOBALS['ll_json'] = [];
+    $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
+    rt_check(is_array($r) && empty($r['success']) && stripos((string)($r['error'] ?? ''), 'not a detected') !== false,
+             'unknown Pulse source is rejected');
+    $_POST = ['pulse_source' => 'good.monitor', 'alsa_device' => 'default'];
+    $GLOBALS['ll_json'] = [];
+    $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
+    rt_check(is_array($r) && !empty($r['success']), 'detected Pulse source is accepted');
+    $_POST = ['pulse_source' => 'auto', 'alsa_device' => 'hw:9,9'];
+    $GLOBALS['ll_json'] = [];
+    $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
+    rt_check(is_array($r) && empty($r['success']) && stripos((string)($r['error'] ?? ''), 'not a detected') !== false,
+             'unknown ALSA device is rejected');
+    $_POST = ['pulse_source' => 'auto', 'alsa_device' => 'hw:1,0'];
+    $GLOBALS['ll_json'] = [];
+    $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
+    rt_check(is_array($r) && !empty($r['success']), 'detected ALSA device is accepted');
+    $_POST = ['pulse_source' => 'auto', 'alsa_device' => 'default'];
+    $GLOBALS['ll_json'] = [];
+    $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
+    rt_check(is_array($r) && !empty($r['success']), 'auto/default remain valid');
+    @unlink($detFile);
+    $_POST = [];
+    $_GET = [];
 
     // ---------------- 3. save enabled=0 -> stream/media 503 ----------------
     rt_case('disabled stream');
@@ -240,6 +288,20 @@ namespace {
     rt_check($unknown['available'] === false && $unknown['playing'] === false, 'unknown transport when fppd unreachable');
     $paused = \LLRuntimeTest\fppListenLiveSyncTransport(['status_name' => 'paused', 'current_song' => 'song.mp3', 'current_sequence' => 'show.fseq'], []);
     rt_check($paused['playing'] === false, 'paused FPP is not treated as playing even with media fields');
+    rt_check($paused['paused'] === true, 'paused FPP is exposed as a distinct paused transport state');
+    $pausedSync = \LLRuntimeTest\fppListenLiveApplyTransportToSync([
+        'has_media' => true, 'media' => 'song.mp3', 'seconds' => 5, 'extrapolated_seconds' => 5,
+        'file_type' => 'media', 'duration' => 30,
+    ], ['status_name' => 'paused', 'current_song' => 'song.mp3', 'current_sequence' => 'show.fseq'], 1000);
+    rt_check(!empty($pausedSync['transport']['paused']), 'mapped sync carries transport.paused');
+
+    rt_case('afterhours playing detection');
+    rt_check(\LLRuntimeTest\fppListenLiveAfterHoursIsPlaying(['isPlaying' => true]), 'explicit AfterHours playing flag is recognized');
+    rt_check(!\LLRuntimeTest\fppListenLiveAfterHoursIsPlaying(['status' => true, 'isPlaying' => false]), 'paused AfterHours is not treated as playing');
+    rt_check(!\LLRuntimeTest\fppListenLiveAfterHoursIsPlaying(['status' => true, 'data' => [['status' => 'paused', 'url' => 'x']]]),
+             'paused AfterHours data items are not treated as playing');
+    rt_check(\LLRuntimeTest\fppListenLiveAfterHoursIsPlaying(['data' => [['status' => 'playing', 'url' => 'x']]]),
+             'playing AfterHours data items are recognized');
 
     rt_case('clock gate release');
     $gateT = ['elapsed' => 12.0, 'current_song' => 'song.mp3', 'current_sequence' => 'show.fseq'];
@@ -293,6 +355,89 @@ namespace {
     rt_check(is_string($cacheDir) && is_dir($cacheDir) && is_writable($cacheDir),
              'cache directory is writable even when plugindata is root-owned');
 
+    rt_case('transport position epoch');
+    $transportFile = $stateDir . '/ll_transport.json';
+    @unlink($transportFile);
+    $baseStatus = [
+        'status_name' => 'playing', 'current_song' => 'loop.mp3',
+        'current_sequence' => 'show.fseq', 'current_playlist' => 'pl',
+        'seconds_remaining' => 2,
+    ];
+    $nowMs = 1000000.0;
+    $rawSync = ['has_media' => true, 'media' => 'loop.mp3', 'file_type' => 'media',
+                'seconds' => 30.0, 'extrapolated_seconds' => 30.0, 'duration' => 32,
+                'snapshot_wall_ms' => $nowMs];
+    list($gt1, $pend1) = \LLRuntimeTest\fppListenLiveTransportGate(
+        array_merge($baseStatus, ['milliseconds_elapsed' => 30000]), $rawSync, $nowMs);
+    rt_check((int)($gt1['position_epoch'] ?? 0) === 1 && $pend1 === false,
+             'initial transport state seeds position epoch');
+    $repeated = \LLRuntimeTest\fppListenLiveSyncTransport(
+        array_merge($baseStatus, ['milliseconds_elapsed' => 400]), $rawSync);
+    rt_check($repeated['media_key'] === $gt1['media_key'], 'same-file repeat keeps the same media key');
+    list($gt2, $pend2) = \LLRuntimeTest\fppListenLiveTransportGate(
+        array_merge($baseStatus, ['milliseconds_elapsed' => 400]), $rawSync, $nowMs + 500);
+    rt_check((int)($gt2['position_epoch'] ?? 0) === 2 && $pend2 === false,
+             'same-file repeat bumps position epoch from elapsed reset');
+    $rawSync2 = $rawSync;
+    $rawSync2['seconds'] = 0.4;
+    $rawSync2['extrapolated_seconds'] = 0.4;
+    $rawSync2['snapshot_wall_ms'] = $nowMs + 500;
+    $fin = \LLRuntimeTest\fppListenLiveFinishSync(
+        array_merge($rawSync2, ['position_epoch' => 7]),
+        array_merge($baseStatus, ['milliseconds_elapsed' => 400]), $nowMs + 500, 'c++');
+    rt_check(isset($fin['playback_epoch']) && substr_count((string)$fin['playback_epoch'], ':') === 2,
+             'finish sync exposes a composite playback_epoch');
+    rt_check(strpos((string)$fin['playback_epoch'], ':7') !== false,
+             'playback_epoch includes the native position epoch');
+    rt_check(isset($fin['transport']['position_epoch']),
+             'sync transport exposes position_epoch for repeat/seek detection');
+    @unlink($transportFile);
+
+    rt_case('runtime state helpers');
+    rt_check(function_exists('LLRuntimeTest\\fppListenLiveGetRuntimeDir'),
+             'fppListenLiveGetRuntimeDir() helper exists');
+    rt_check(is_string($stateDir) && is_dir($stateDir) && is_writable($stateDir),
+             'state directory is writable');
+    rt_check(strpos(\LLRuntimeTest\fppListenLiveStreamSessionRegistryFile(), $stateDir) === 0,
+             'session registry lives in the runtime state directory');
+    rt_check(function_exists('LLRuntimeTest\\fppListenLiveProcessStartTicks'),
+             'capture process start-time guard helper exists');
+    if (is_dir('/proc')) {
+        $ticks = \LLRuntimeTest\fppListenLiveProcessStartTicks(getmypid());
+        rt_check(is_string($ticks) && $ticks !== '' && ctype_digit($ticks),
+                 'process start ticks are readable on /proc hosts');
+    }
+    $wrapped = \LLRuntimeTest\fppListenLiveWrapCaptureCommand('true', false, false);
+    rt_check(strpos($wrapped, 'FPP_LISTENLIVE_CAPTURE=1') !== false,
+             'capture commands carry the uninstall process marker');
+    if (isset($GLOBALS['fppListenLiveCapturePgidFiles'][$wrapped])) {
+        rt_check(strpos((string)$GLOBALS['fppListenLiveCapturePgidFiles'][$wrapped], $stateDir) === 0,
+                 'capture PGID scratch file lives in the RAM state directory');
+    }
+    $probeRoot = $tmpdir . '/ll_probe_root_' . getmypid();
+    @mkdir($probeRoot . '/plugins/fpp-plugin-BackgroundMusic', 0700, true);
+    @mkdir($probeRoot . '/plugins/fpp-after-hours', 0700, true);
+    putenv('MEDIADIR=' . $probeRoot);
+    $GLOBALS['settings']['mediaDirectory'] = $probeRoot;
+    rt_check(\LLRuntimeTest\fppListenLiveOptionalPluginInstalled('background') === true,
+             'installed BackgroundMusic plugin is detected from the plugins tree');
+    rt_check(\LLRuntimeTest\fppListenLiveOptionalPluginInstalled('afterhours') === true,
+             'installed AfterHours plugin is detected from the plugins tree');
+    @rmdir($probeRoot . '/plugins/fpp-plugin-BackgroundMusic');
+    @rmdir($probeRoot . '/plugins/fpp-after-hours');
+    $probeEmpty = \LLRuntimeTest\fppListenLivePluginProbeState('background', true);
+    rt_check(empty($probeEmpty['installed']) && empty($probeEmpty['responding']),
+             'absent optional plugin is reported not installed without probing');
+    $probeCache = $stateDir . '/ll_plugin_probes.json';
+    $probeData = is_readable($probeCache) ? @json_decode(@file_get_contents($probeCache), true) : null;
+    rt_check(is_array($probeData) && isset($probeData['background']) && empty($probeData['background']['installed']),
+             'optional plugin probe cache is written in the RAM state directory');
+    @rmdir($probeRoot . '/plugins');
+    @rmdir($probeRoot);
+    putenv('MEDIADIR');
+    unset($GLOBALS['settings']['mediaDirectory']);
+    @unlink($probeCache);
+
     rt_case('capture probe helpers');
     rt_check(function_exists('LLRuntimeTest\\fppListenLiveHasMp3Data'),
              'fppListenLiveHasMp3Data() helper exists');
@@ -328,9 +473,45 @@ namespace {
     rt_check(strpos($summary['runtime_env'], 'XDG_RUNTIME_DIR') !== false,
              'capture summary includes runtime env for diagnostics');
 
+    rt_case('shared listener leases');
+    $registry = \LLRuntimeTest\fppListenLiveStreamSessionRegistryFile();
+    $lock = $stateDir . '/ll_stream_sessions.lock';
+    @unlink($registry);
+    $listenerKeys = [];
+    for ($i = 0; $i < 4; $i++) {
+        $lid = 'lltest_shared_listener_' . $i;
+        $k = \LLRuntimeTest\fppListenLiveStreamSessionAcquire(null, $lid);
+        rt_check($k === 'listener:' . $lid, "shared listener $i acquired one lease");
+        if (is_string($k)) $listenerKeys[] = $k;
+        // Repeated requests from the same page share the same slot.
+        $again = \LLRuntimeTest\fppListenLiveStreamSessionAcquire(null, $lid);
+        rt_check($again === $k, "shared listener $i reuses its slot across requests");
+    }
+    rt_check(count(\LLRuntimeTest\fppListenLiveStreamSessionsLoadClean()) === 4,
+             'four distinct listener pages occupy all four global slots');
+    rt_check(\LLRuntimeTest\fppListenLiveStreamSessionAcquire(null, 'lltest_shared_listener_4') === null,
+             'a fifth distinct listener page is rejected');
+    \LLRuntimeTest\fppListenLiveStreamSessionHeartbeat($listenerKeys[0]);
+    rt_check(\LLRuntimeTest\fppListenLiveListenerLeaseActive('lltest_shared_listener_0'),
+             'listener heartbeat keeps the shared lease active');
+    $_POST = ['listener' => 'lltest_shared_listener_0', 'action' => 'release'];
+    $rel = \LLRuntimeTest\fppListenLiveListenerEndpoint();
+    rt_check(is_array($rel) && !empty($rel['released']), 'listener endpoint releases a page lease');
+    rt_check(!\LLRuntimeTest\fppListenLiveListenerLeaseActive('lltest_shared_listener_0'),
+             'released listener lease is no longer active');
+    $fifth = \LLRuntimeTest\fppListenLiveStreamSessionAcquire(null, 'lltest_shared_listener_4');
+    rt_check($fifth === 'listener:lltest_shared_listener_4', 'released page slot can be reacquired');
+    $_POST = ['listener' => 'bad id', 'action' => 'release'];
+    $bad = \LLRuntimeTest\fppListenLiveListenerEndpoint();
+    rt_check(is_array($bad) && empty($bad['success']), 'invalid listener id is rejected');
+    $_POST = [];
+    foreach (array_merge($listenerKeys, is_string($fifth) ? [$fifth] : []) as $k) {
+        \LLRuntimeTest\fppListenLiveStreamSessionRelease($k);
+    }
+
     rt_case('global stream session cap');
     $registry = \LLRuntimeTest\fppListenLiveStreamSessionRegistryFile();
-    $lock = $cacheDir . '/ll_stream_sessions.lock';
+    $lock = $stateDir . '/ll_stream_sessions.lock';
     @unlink($registry);
     $ids = [];
     for ($i = 0; $i < 4; $i++) {
@@ -354,13 +535,52 @@ namespace {
     @unlink($lock);
 
     rt_case('one-shot fresh status');
-    $tf = $cacheDir . '/ll_transport.json';
+    $tf = $stateDir . '/ll_transport.json';
     @file_put_contents($tf, json_encode(['key' => 'x', 'fresh' => true]));
     rt_check(\LLRuntimeTest\fppListenLiveConsumeFreshTransportStatus() === true,
              'a media-key change requests one fresh fppd status');
     $after = @json_decode(@file_get_contents($tf), true);
     rt_check(is_array($after) && empty($after['fresh']),
              'fresh-status flag is consumed after one request');
+
+    rt_case('media EOF bounds and duration cache');
+    $mediaDir = $tmpdir . '/ll_media_eof_' . getmypid();
+    @mkdir($mediaDir . '/music', 0700, true);
+    $mediaPath = $mediaDir . '/music/eof.mp3';
+    file_put_contents($mediaPath, str_repeat("\xFF\xFB\x90\x00", 64));
+    clearstatcache(true, $mediaPath);
+    $durationKey = 'eof.mp3|' . filesize($mediaPath) . '|' . filemtime($mediaPath);
+    $durationFile = $cacheDir . '/ll_durations.json';
+    $oldDurations = @file_get_contents($durationFile);
+    file_put_contents($durationFile, json_encode([$durationKey => 10.0]));
+    putenv('MEDIADIR=' . $mediaDir);
+    $GLOBALS['settings']['mediaDirectory'] = $mediaDir;
+    $GLOBALS['ll_settings']['enabled'] = '1';
+    $_GET = ['file' => 'eof.mp3', 'seek' => '10.5', 'duration' => '0.5', 'format' => 'pcm'];
+    $GLOBALS['ll_headers'] = [];
+    $GLOBALS['ll_json'] = [];
+    $eofPcm = \LLRuntimeTest\fppListenLiveMediaStreamEndpoint();
+    rt_check(in_array('HTTP/1.1 204 No Content', $GLOBALS['ll_headers'], true),
+             'PCM request at EOF returns 204 instead of launching ffmpeg');
+    rt_check($eofPcm === '', 'EOF PCM response is an empty body');
+    $_GET = ['file' => 'eof.mp3', 'seek' => '10.5'];
+    $GLOBALS['ll_headers'] = [];
+    $GLOBALS['ll_json'] = [];
+    $eofMp3 = \LLRuntimeTest\fppListenLiveMediaStreamEndpoint();
+    rt_check(in_array('HTTP/1.1 416 Range Not Satisfiable', $GLOBALS['ll_headers'], true),
+             'non-PCM request beyond duration returns 416');
+    rt_check(is_array($eofMp3) && empty($eofMp3['success']), '416 returns a JSON error payload');
+    $_GET = [];
+    putenv('MEDIADIR');
+    unset($GLOBALS['settings']['mediaDirectory']);
+    if ($oldDurations === false) @unlink($durationFile); else file_put_contents($durationFile, $oldDurations);
+    @unlink($mediaPath); @rmdir($mediaDir . '/music'); @rmdir($mediaDir);
+    @unlink($stateDir . '/ll_stream_sessions.json');
+    @unlink($stateDir . '/ll_stream_sessions.lock');
+    @unlink($stateDir . '/ll_transport.json');
+    @unlink($stateDir . '/ll_plugin_probes.json');
+    @unlink($stateDir . '/ll_media_announce.json');
+    @unlink($stateDir . '/ll_detection.json');
 
     if ($rt_failures === 0) {
         echo "glue_runtime_test: all checks passed\n";

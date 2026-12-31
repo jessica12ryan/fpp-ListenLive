@@ -6,7 +6,10 @@
     <li>Web Audio <b>Exact frame sync</b>, on by default on first visit: FPP's native MultiSync clock is anchored with a monotonic RTT measurement and short raw-PCM chunks are scheduled sample-accurately.</li>
     <li>~0.5 s audible latency with a deeper prefetch that never delays playback; live drift, RTT, and clock source are shown in <code>#ll_exact_status</code> on the Listen page.</li>
     <li>PHP status-poll fallback when the native sync library or MultiSync is unavailable.</li>
-    <li>Automatic fallback after repeated chunk failures to the raw <code>/stream</code> (<code>audio/mpeg</code>), clearly labeled <b>best-effort / NOT frame-exact</b>.</li>
+    <li>Automatic fallback after repeated chunk failures to the raw <code>/stream</code> (<code>audio/mpeg</code>), clearly labeled <b>best-effort / NOT frame-exact</b>, with a slow exact-sync retry and error/backoff display instead of silent loops.</li>
+    <li>FPP pause/resume, prompt track changes with or without MultiSync, same-file repeat/seek tracking, and media requests bounded at end of file.</li>
+    <li>One listener slot per page shared across exact <code>/media</code> and <code>/stream</code>; up to four active listeners globally, with one slot per request for direct clients like VLC.</li>
+    <li>Volatile runtime state in RAM rather than SD-card plugindata; durable duration cache only in plugindata.</li>
     <li>Live fallback capture via PipeWire/PulseAudio monitor or ALSA loopback using FFmpeg → MP3 (<code>libmp3lame</code>). Auto mode excludes physical inputs; explicit PulseAudio/ALSA selection may target a microphone or line-in input.</li>
     <li>Auto-play with FPP, one-cutover track changes, and clean idle stop when a playlist ends with no background music.</li>
     <li>Status: playlist, sequence, song, and elapsed time from <code>/api/fppd/status</code>, polled every 1 s on the Listen page (exact clock at 4 Hz).</li>
@@ -23,7 +26,7 @@
 </ol>
 
 <h4>Privacy</h4>
-<p>Audio is captured on the FPP host and streamed to your browser on the LAN. The browser never requests camera or microphone permission, and no camera is used. Auto capture uses only a PipeWire/PulseAudio monitor or an ALSA loopback; explicitly selecting PulseAudio/ALSA in Config can capture a physical microphone or line-in input, so the plugin declares microphone access with no storage. Captured audio is streamed only to browsers on your LAN and is never written to disk. The plugin has no telemetry, advertising, or donations and sends nothing off-box itself. Exact sync streams media files from FPP's media tree to browsers on your LAN; the live fallback captures FPP's audio output. Your browser stores volume and Exact-sync preferences; mute is never saved.</p>
+<p>Audio is captured on the FPP host and streamed to your browser on the LAN. The browser never requests camera or microphone permission, and no camera is used. Auto capture uses only a PipeWire/PulseAudio monitor or an ALSA loopback; explicitly selecting PulseAudio/ALSA in Config can capture a physical microphone or line-in input, so the plugin declares microphone access with no storage. Save validates explicit device names against detected hardware. Captured audio is streamed only to browsers on your LAN and is never written to disk. The plugin has no telemetry, advertising, or donations and sends nothing off-box itself (only localhost FPP and optional plugin APIs are queried). Exact sync streams media files from FPP's media tree to browsers on your LAN; the live fallback captures FPP's audio output. Volatile runtime state lives in RAM; duration metadata, settings, and logs stay on the FPP host. Your browser stores volume and Exact-sync preferences in localStorage, plus an ephemeral listener-slot ID in sessionStorage; mute is never saved.</p>
 
 <h4>Links</h4>
 <ul>

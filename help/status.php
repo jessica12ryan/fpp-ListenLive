@@ -6,11 +6,11 @@
     <li><b>Plugin Enabled</b> — Master on/off from Config. <b>Yes</b> (green) or <b>No</b> (red). When <b>No</b>, <code>/stream</code> and <code>/media</code> return HTTP 503.</li>
     <li><b>Audio Source</b> — Configured live-capture backend: <code>auto</code>, <code>pulse</code>, or <code>alsa</code>. Auto uses monitors/loopbacks only; explicit PulseAudio/ALSA may target a physical input. Does not affect exact Web Audio playback.</li>
     <li><b>Bitrate</b> — Encoding as <code>128k / 44100 Hz / Stereo</code>, from Config.</li>
-    <li><b>FPP Status</b> — Playback state from <code>/api/fppd/status</code> (<code>status_name</code> or <code>status</code>): <code>playing</code>, <code>idle</code>, <code>stopped</code>, or <code>unreachable</code>.</li>
+    <li><b>FPP Status</b> — Playback state from <code>/api/fppd/status</code> (<code>status_name</code> or <code>status</code>): <code>playing</code>, <code>paused</code>, <code>idle</code>, <code>stopped</code>, or <code>unreachable</code>. A paused FPP is shown as paused, not idle.</li>
     <li><b>Current Playlist / Sequence / Song</b> — Names from FPP status; exact sync plays the current media file timed to FPP's clock, while the live fallback captures FPP's audio output.</li>
-    <li><b>Elapsed</b> — Playback position from FPP status, used by the Listen page progress bar and chunk scheduling.</li>
+    <li><b>Elapsed</b> — Playback position from FPP status with total duration and remaining time when known; used by the Listen page progress bar and chunk scheduling.</li>
     <li><b>Detected media (display only)</b> — Media found when FPP is idle (e.g. from BackgroundMusic or AfterHours); informational only.</li>
-    <li><b>BackgroundMusic / AfterHours</b> — Whether those optional plugins are installed and responding. Their audio appears in the live fallback capture when routed through the FPP mix.</li>
+    <li><b>BackgroundMusic / AfterHours</b> — Whether those optional plugins are installed and responding. Probing is skipped when they are not installed and cached briefly when installed, so an idle FPP is not polled heavily. Their audio appears in the live fallback capture when routed through the FPP mix.</li>
     <li><b>Stream URL</b> — Best-effort live fallback endpoint <code>api/plugin/fpp-ListenLive/stream</code> with a <b>Test</b> link. It captures FPP's audio output from the configured capture source, is not frame-exact; the Listen page uses Web Audio exact scheduling with <code>/media</code> PCM chunks first.</li>
 </ul>
 

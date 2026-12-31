@@ -28,7 +28,7 @@
 			}
 		],
 		"closedCode": false,
-		"other": "Camera access: none; the browser never requests camera or microphone permission. Exact sync reads FPP's current media file from the media tree and streams PCM chunks only to browsers on your LAN. The live fallback uses FFmpeg with a PipeWire/PulseAudio monitor, an ALSA loopback, or a PulseAudio/ALSA device explicitly selected in Config, which may be a physical microphone or line-in input. Audio and media stream only to browsers on your LAN and are never written to disk. Settings are stored by FPP in <mediadir>/config/plugin.fpp-ListenLive; logs go to <mediadir>/logs/plugin-fpp-ListenLive.log. Your browser keeps volume and Exact-sync toggle preferences in localStorage; mute is never saved."
+		"other": "Camera access: none; the browser never requests camera or microphone permission. Exact sync reads FPP's current media file from the media tree and streams PCM chunks only to browsers on your LAN. The live fallback uses FFmpeg with a PipeWire/PulseAudio monitor, an ALSA loopback, or a PulseAudio/ALSA device explicitly selected in Config (validated against detected hardware), which may be a physical microphone or line-in input. Audio and media stream only to browsers on your LAN and are never written to disk. Volatile runtime state lives in RAM (/dev/shm or /run/user); settings are stored by FPP in <mediadir>/config/plugin.fpp-ListenLive, durable duration metadata in plugindata, and logs in <mediadir>/logs/plugin-fpp-ListenLive.log. Your browser keeps volume and Exact-sync toggle preferences in localStorage and an ephemeral listener-slot ID in sessionStorage; mute is never saved."
 	},
 	"versions": [
 		{

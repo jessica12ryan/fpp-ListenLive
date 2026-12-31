@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cmath>
 #include <mutex>
+#include <atomic>
 #include <chrono>
 // FPP's portability shim picks the right jsoncpp header on Debian and macOS.
 #include "fpp-json.h"
@@ -53,13 +54,14 @@ public:
         MultiSync::INSTANCE.addMultiSyncPlugin(this);
     }
 
-    virtual ~FPPListenLiveSyncPlugin()
-    {
-        MultiSync::INSTANCE.removeMultiSyncPlugin(this);
-    }
+    virtual ~FPPListenLiveSyncPlugin() = default;
 
     std::function<bool()> shutdown() override {
-        // No threads/timers/curl to stop — quiesce immediately (§2.9)
+        // Unregister from MultiSync before the plugin object is destroyed while
+        // a sequence may still be running. Idempotent with FPP's unload path.
+        if (!m_shutdown.exchange(true)) {
+            MultiSync::INSTANCE.removeMultiSyncPlugin(this);
+        }
         return nullptr;
     }
 
@@ -217,11 +219,13 @@ private:
         int half = -1;
         int frames = -1;
         bool seen = false;
+        uint64_t epoch = 0;
     };
 
     void openPacket(SyncState &st, const std::string &filename)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        if (st.file != filename || st.seen) st.epoch++;
         st.file = filename;
         st.seen = true;
     }
@@ -229,6 +233,7 @@ private:
     void startPacket(SyncState &st, const std::string &filename)
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        st.epoch++;
         st.file = filename;
         st.seconds = 0.0f;
         st.mono = monotonicMs();
@@ -257,6 +262,7 @@ private:
         std::lock_guard<std::mutex> lock(m_mutex);
         bool seek = (st.seconds >= 0 && (seconds < st.seconds || seconds - st.seconds > 0.6f));
         if (st.half != curHalf || st.file != filename || seek) {
+            if (seek || st.file != filename) st.epoch++;
             st.half = curHalf;
             st.file = filename;
             st.seconds = seconds;
@@ -283,34 +289,70 @@ private:
         return nullptr;
     }
 
+    struct Snapshot {
+        int64_t nowMono = 0;
+        int64_t nowWall = 0;
+        bool hasMedia = false;
+        bool isMedia = false;
+        SyncState state;
+        std::string playlist;
+        std::string playlistAction;
+        int playlistSize = 0;
+        int playlistItem = 0;
+        int64_t playlistMono = 0;
+    };
+
+    // Copy the small state while holding the mutex, then serialize outside it.
+    // Handlers must never hold m_mutex while allocating/building JSON.
+    Snapshot snapshot()
+    {
+        Snapshot snap;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        snap.nowMono = monotonicMs();
+        snap.nowWall = wallClockMs();
+        const SyncState *st = chosenLocked(snap.nowMono);
+        snap.hasMedia = st && !st->file.empty() && st->seconds >= 0;
+        if (snap.hasMedia) {
+            snap.state = *st;
+            snap.isMedia = (st == &m_media);
+        }
+        snap.playlist = m_lastPlaylist;
+        snap.playlistAction = m_lastPlaylistAction;
+        snap.playlistSize = m_lastPlaylistSize;
+        snap.playlistItem = m_lastPlaylistItem;
+        snap.playlistMono = m_lastPlaylistMono;
+        return snap;
+    }
+
     std::string syncJson()
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        int64_t nowMono = monotonicMs();
-        int64_t nowWall = wallClockMs();
+        Snapshot snap = snapshot();
+        int64_t nowMono = snap.nowMono;
+        int64_t nowWall = snap.nowWall;
+        const SyncState &st = snap.state;
+        bool hasMedia = snap.hasMedia;
         Json::Value j;
         j["monotonic_ms"] = (Json::Int64)nowMono;
         j["wall_ms"] = (Json::Int64)nowWall;
         j["epoch_ms"] = (Json::Int64)m_epochWall;
 
-        const SyncState *st = chosenLocked(nowMono);
-        bool hasMedia = st && !st->file.empty() && st->seconds >= 0;
         j["has_media"] = hasMedia;
-        j["media"] = hasMedia ? st->file : "";
-        j["file_type"] = hasMedia ? (st == &m_media ? "media" : "sequence") : "";
-        j["seconds"] = hasMedia ? st->seconds : -1.0f;
-        j["frames"] = hasMedia ? st->frames : -1;
-        j["frame"] = hasMedia ? (int)(st->seconds * 44100.0) : -1;
-        j["last_media_half"] = hasMedia ? st->half : -1;
-        j["packet_age_ms"] = hasMedia ? (Json::Int64)(nowMono - st->mono) : -1;
+        j["media"] = hasMedia ? st.file : "";
+        j["file_type"] = hasMedia ? (snap.isMedia ? "media" : "sequence") : "";
+        j["seconds"] = hasMedia ? st.seconds : -1.0f;
+        j["frames"] = hasMedia ? st.frames : -1;
+        j["frame"] = hasMedia ? (int)(st.seconds * 44100.0) : -1;
+        j["last_media_half"] = hasMedia ? st.half : -1;
+        j["packet_age_ms"] = hasMedia ? (Json::Int64)(nowMono - st.mono) : -1;
+        j["position_epoch"] = (Json::UInt64)st.epoch;
 
         if (hasMedia) {
-            float delta = (nowMono - st->mono) / 1000.0f;
+            float delta = (nowMono - st.mono) / 1000.0f;
             if (delta >= 0 && delta < (LL_EXTRAPOLATE_MAX_MS / 1000.0f)) {
-                j["extrapolated_seconds"] = st->seconds + delta;
+                j["extrapolated_seconds"] = st.seconds + delta;
                 j["extrapolated"] = true;
             } else {
-                j["extrapolated_seconds"] = st->seconds;
+                j["extrapolated_seconds"] = st.seconds;
                 j["extrapolated"] = false;
             }
         } else {
@@ -318,12 +360,12 @@ private:
             j["extrapolated"] = false;
         }
 
-        j["playlist"] = m_lastPlaylist;
-        j["playlist_action"] = m_lastPlaylistAction;
-        j["playlist_size"] = m_lastPlaylistSize;
-        j["playlist_item"] = m_lastPlaylistItem;
-        j["playlist_mono"] = (Json::Int64)m_lastPlaylistMono;
-        bool fresh = hasMedia && (nowMono - st->mono) < LL_FRESH_MS;
+        j["playlist"] = snap.playlist;
+        j["playlist_action"] = snap.playlistAction;
+        j["playlist_size"] = snap.playlistSize;
+        j["playlist_item"] = snap.playlistItem;
+        j["playlist_mono"] = (Json::Int64)snap.playlistMono;
+        bool fresh = hasMedia && (nowMono - st.mono) < LL_FRESH_MS;
         j["confidence"] = fresh ? "exact" : "unresolved";
         Json::StreamWriterBuilder b;
         b["indentation"] = "";
@@ -332,7 +374,6 @@ private:
 
     std::string clockJson()
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
         int64_t nowMono = monotonicMs();
         int64_t nowWall = wallClockMs();
         Json::Value j;
@@ -358,6 +399,7 @@ private:
     }
 
     mutable std::mutex m_mutex;
+    std::atomic<bool> m_shutdown{false};
     SyncState m_media;
     SyncState m_seq;
     int64_t m_epochWall = 0;

@@ -392,6 +392,184 @@ for doc in MIC_DOCS:
     if "microphone" not in read(ROOT / doc).lower():
         fail("documentation '%s' does not disclose microphone access" % doc)
 
+
+# 16. Volatile runtime state stays in RAM; durable duration cache only in
+#     plugindata. Also keep same-name duration entries bounded.
+for token in ("function fppListenLiveGetRuntimeDir", "function fppListenLiveGetStateDir",
+              "/dev/shm/fpp-listenlive-", "/run/user/", "function fppListenLiveGetStatusCacheFile"):
+    if token not in api:
+        fail("api.php missing RAM runtime-state component: %s" % token)
+for token in (
+    "fppListenLiveGetStateDir() . '/ll_stream_sessions.json'",
+    "fppListenLiveGetStateDir() . '/ll_detection.json'",
+    "fppListenLiveGetStateDir() . '/ll_transport.json'",
+    "fppListenLiveGetStateDir() . '/ll_plugin_probes.json'",
+    "fppListenLiveGetStateDir() . '/ll_media_announce.json'",
+    "fppListenLiveGetStateDir() . '/ll_capture_pgid_",
+    "fppListenLiveGetStateDir() . '/capture_",
+):
+    if token not in api:
+        fail("volatile runtime file is not under the RAM state directory: %s" % token)
+if "fppListenLiveGetCacheDir() . '/ll_durations.json'" not in api:
+    fail("durable duration cache must use plugindata cache dir")
+if "filesize($path)" not in api or "filemtime($path)" not in api:
+    fail("duration cache key must include file size and mtime")
+if "strpos((string)$k, $media . '|')" not in api:
+    fail("duration cache must prune stale entries for the same media name")
+if "return $dir !== null ? $dir . '/ll_fpp_status.json' : null;" not in api:
+    fail("fppd status cache must be RAM-only, never writing plugindata")
+
+# 17. Uninstall tears down verified capture process groups and RAM state while
+#     preserving config/durable data on reinstall.
+for token in ("/dev/shm/fpp-listenlive-*", "/run/user/*/fpp-listenlive",
+              "FPP_LISTENLIVE_CAPTURE=1", "start_ticks", "FPP_PLUGIN_REINSTALL",
+              "kill -TERM", "capture_*.json"):
+    if token not in uninstall:
+        fail("fpp_uninstall.sh missing safe cleanup component: %s" % token)
+if any("pkill " in ln and not ln.lstrip().startswith("#") for ln in uninstall.splitlines()):
+    fail("fpp_uninstall.sh must not use broad pkill patterns")
+
+# 18. Explicit capture device names are validated server-side.
+save_ep = re.search(r"function fppListenLiveSaveEndpoint\(.*?\nfunction fppListenLiveTestEndpoint", api, re.S)
+if not save_ep:
+    fail("api.php missing fppListenLiveSaveEndpoint() bounds")
+else:
+    se = save_ep.group(0)
+    for required in ("Invalid capture device name", "Pulse source is not a detected capture device",
+                     "ALSA device is not a detected capture device", "allowedPulse", "allowedAlsa"):
+        if required not in se:
+            fail("fppListenLiveSaveEndpoint() missing device validation: %s" % required)
+
+# 19. Chromium pause bridge events must not tear down exact Web Audio.
+pause_ev = re.search(r"addEventListener\('pause', function\(\) \{.*?\n        \}\);", listen, re.S)
+if not pause_ev:
+    fail("listen.php missing native pause handler")
+else:
+    pb = pause_ev.group(0)
+    for required in ("nativeIsBridge()", "suppressNativePause", "nativeSuspended"):
+        if required not in pb:
+            fail("native pause handler must guard with %s" % required)
+if "syncNativeMute: function()" not in listen or "llExactAudio.audible" not in listen:
+    fail("listen.php must route native/Web Audio mute through syncNativeMute")
+
+# 20. Autoplay prompt stays visible until audible output (markLive).
+if "#ll_enable_audio').show()" not in listen or "#ll_enable_audio').hide()" not in listen:
+    fail("listen.php missing autoplay prompt show/hide lifecycle")
+ml = re.search(r"markLive: function\(\) \{.*?\n    \},", listen, re.S)
+if not ml or "#ll_enable_audio').hide()" not in ml.group(0):
+    fail("markLive() must hide the autoplay prompt only when audio is live")
+
+# 21. Track changes, seeks/repeats and cutover use explicit epochs/transitions.
+for token in ("pendingCutover", "hardResync", "endTrackChange", "transitionUntil",
+              "playback_epoch", "jumpEpoch"):
+    if token not in listen:
+        fail("listen.php missing track-change/seek handling component: %s" % token)
+for token in ("playback_epoch", "position_epoch", "fppListenLiveTransportGate",
+              "fppListenLiveConsumeFreshTransportStatus"):
+    if token not in api:
+        fail("api.php missing transport/epoch component: %s" % token)
+
+# 22. Paused transport and controls stay in sync.
+if "onFppPaused: function()" not in listen or "llPlayer.onFppPaused()" not in listen:
+    fail("listen.php must handle FPP pause as a transport state")
+paused_fn = re.search(r"onFppPaused: function\(\) \{.*?\n    \},", listen, re.S)
+if not paused_fn:
+    fail("listen.php missing onFppPaused()")
+else:
+    body = paused_fn.group(0)
+    for token in ("#ll_btn_play", "#ll_status_text", "llListener.release()"):
+        if token not in body:
+            fail("onFppPaused() missing %s" % token)
+toggle_fn = re.search(r"toggleAudio: function\(enabled\) \{.*?\n    \},", listen, re.S)
+if not toggle_fn or "llPlayer.play()" not in toggle_fn.group(0):
+    fail("exact toggle off must open a fresh native stream via llPlayer.play()")
+pause_fn = re.search(r"pause: function\(\) \{.*?\n    \},", listen, re.S)
+if not pause_fn or "#ll_btn_play" not in pause_fn.group(0):
+    fail("pause() must restore controls explicitly so they cannot stick")
+if "Gave up after multiple errors" in listen:
+    gaveup = listen[listen.find("Gave up after multiple errors"):]
+    gaveup = gaveup[:gaveup.find("return;")]
+    if "#ll_btn_play" not in gaveup:
+        fail("gave-up error path must restore the Play button")
+
+# 23. First block anchors after arrival, drops stale prefix, respects EOF and
+#     bounds failed-request retries.
+if "skipFrames" not in listen or "targetSeek" not in listen:
+    fail("primeFill() must anchor after fetch and discard elapsed PCM prefix")
+if "lateSlice" not in listen:
+    fail("scheduleBlock() must skip late slices instead of scheduling in the past")
+if "AbortController" not in listen or "media fetch timeout" not in listen:
+    fail("requestBlock() must bound fetches with AbortController and timeout")
+if "end of media" not in listen or "duration - 0.02" not in listen:
+    fail("listen.php missing EOF guard for repeat/seek scheduling")
+if "HTTP/1.1 204 No Content" not in api or "HTTP/1.1 416 Range Not Satisfiable" not in api:
+    fail("api.php /media must bound EOF with 204 (PCM) / 416 (other)")
+if "retryAt" not in listen or "performance.now() >= self.retryAt" not in listen:
+    fail("listen.php retry backoff must be respected by the /sync watchdog")
+if "self.retryAt = performance.now() + delay" not in listen:
+    fail("listen.php failed PCM requests must set bounded retry backoff")
+if "fallbackRetryTimer" not in listen or "10500" not in listen:
+    fail("listen.php fallback must keep a single cancellable slow exact retry timer")
+if "handleNativeStreamError: function(e)" not in listen or "lastError" not in listen:
+    fail("listen.php must preserve and display server failure details")
+
+# 24. Native plugin unload is safe during active sequence/MultiSync traffic.
+for token in ("shutdown() override", "m_shutdown.exchange(true)", "removeMultiSyncPlugin(this)",
+              "std::atomic<bool> m_shutdown", "FPP_PLUGIN_SUPPORTS_UNLOAD()",
+              "Snapshot snapshot()", "position_epoch"):
+    if token not in cpp:
+        fail("src/FPPListenLiveSync.cpp missing safe unload/snapshot component: %s" % token)
+if re.search(r"~FPPListenLiveSyncPlugin\(\)\s*\{[^{}]*removeMultiSyncPlugin", cpp, re.S):
+    fail("destructor must not unregister MultiSync; shutdown() owns idempotent unload")
+if "m_mutex" in cpp[cpp.find("std::string syncJson()"):cpp.find("std::string clockJson()")]:
+    fail("syncJson() must serialize from a snapshot without holding m_mutex")
+
+# 25. Optional plugin probing/AfterHours handling and listener/status details.
+for token in ("fppListenLiveOptionalPluginInstalled", "fppListenLivePluginProbeState",
+              "fppListenLiveProbeBackgroundMusicStatus", "fppListenLiveProbeAfterHoursStatus",
+              "fppListenLiveAfterHoursIsPlaying", "background_installed", "afterhours_playing"):
+    if token not in api:
+        fail("api.php missing optional plugin/AfterHours handling: %s" % token)
+for token in ("background_installed", "afterhours_installed", "afterhours_responding"):
+    if token not in read(ROOT / "status.php"):
+        fail("status.php must show installed/responding optional plugin state: %s" % token)
+
+# 26. README Installation is Plugin Manager list-only; manual/dev steps live
+#     under Development.
+readme = read(ROOT / "README.md")
+inst_pos = readme.find("## Installation")
+dev_pos = readme.find("## Development")
+if inst_pos < 0 or dev_pos < 0 or dev_pos < inst_pos:
+    fail("README.md must have Installation followed by Development sections")
+else:
+    install_sec = readme[inst_pos:dev_pos]
+    dev_sec = readme[dev_pos:]
+    if "raw.githubusercontent" in install_sec or "git clone" in install_sec or "pluginInfo.json" in install_sec:
+        fail("README Installation section must be Plugin Manager list-only (no JSON URL/git clone)")
+    if "available plugins" not in install_sec or "Plugin Manager" not in install_sec:
+        fail("README Installation must direct users to the Plugin Manager available plugins list")
+    if "git clone" not in dev_sec:
+        fail("README Development section should keep manual checkout instructions")
+
+# 27. Listener leases: page-shared slot, per-request anonymous fallback, and
+#     pageheartbeat/release lifecycle.
+for token in ("fppListenLiveNormalizeListenerId", "fppListenLiveStreamSessionAcquire",
+              "fppListenLiveAcquireRequestLease", "fppListenLiveReleaseRequestLease",
+              "fppListenLiveListenerLeaseActive", "fppListenLiveListenerEndpoint",
+              "fppListenLiveListenerLeaseSeconds", "shared"):
+    if token not in api:
+        fail("api.php missing listener lease component: %s" % token)
+for token in ("llListener", "sessionStorage", "sendBeacon", "llListener.url(",
+              "llListener.release()"):
+    if token not in listen:
+        fail("listen.php missing page listener lease lifecycle: %s" % token)
+if listen.count("llListener.url('api/plugin/fpp-ListenLive/media?file=") < 2:
+    fail("both exact media fetch paths must append the shared listener id")
+if "llListener.url(llPlayer.streamUrl" not in listen:
+    fail("native stream URL must append the shared listener id")
+if listen.count("window.addEventListener('pagehide'") < 1 or "beforeunload" not in listen:
+    fail("listen.php must release listener slot on page hide/unload")
+
 # JSON schemas must parse even if no full JSON-schema library is installed.
 for jf in ("pluginInfo.json", "apiDocs.json"):
     try:

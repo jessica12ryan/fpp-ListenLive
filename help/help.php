@@ -6,7 +6,7 @@
 
 <h4>Quick Start</h4>
 <ol>
-    <li>Install via <b>Content Setup → Plugin Manager</b> (or from the JSON URL).</li>
+    <li>Install from <b>Content Setup → Plugin Manager</b> by finding <b>Listen Live</b> in the available plugins list.</li>
     <li>Enable <b>MultiSync</b> in FPP Settings → MultiSync for exact sync across players/remotes.</li>
     <li>Open <b>Status/Control → Listen Live</b> for the player (or <b>Content Setup → Listen Live</b> for Config).</li>
     <li>Start a playlist/schedule so audio is playing.</li>
@@ -39,11 +39,11 @@
 <ul>
     <li><b>Not frame-exact:</b> enable MultiSync and check <code>#ll_exact_status</code> on the Listen page; <code>source: fallback</code> means the PHP status poll is in use; the status text is then labeled <b>NOT frame-exact</b>.</li>
     <li><b>"best-effort / NOT frame-exact" label:</b> chunk fetch/decode failed repeatedly; ensure media is playing, then press <b>↻ Reconnect</b>.</li>
-    <li><b>No audio:</b> check <b>Status → Diagnostics</b>, run <b>Config → Test Capture</b>, confirm a playlist is playing, and inspect <code>tail -50 &lt;mediadir&gt;/logs/plugin-fpp-ListenLive.log</code>.</li>
-    <li><b>Choppy:</b> confirm <code>#ll_exact_status</code> says <code>exact</code> and MultiSync is enabled. Bitrate changes affect only the fallback stream; check FPP CPU load if that path is active.</li>
+    <li><b>No audio:</b> check <b>Status → Diagnostics</b>, run <b>Config → Test Capture</b>, confirm a playlist is playing, and inspect <code>tail -50 &lt;mediadir&gt;/logs/plugin-fpp-ListenLive.log</code>. A fifth listener receives a "limit reached" message; close another Listen Live tab or direct stream client.</li>
+    <li><b>Choppy:</b> confirm <code>#ll_exact_status</code> says <code>exact</code> and MultiSync is enabled. Bitrate changes affect only the fallback stream; check FPP CPU load if that path is active. Exact sync retries slowly after failures and labels the live fallback <b>best-effort / NOT frame-exact</b>.</li>
 </ul>
 
 <h4>Privacy</h4>
-<p>Audio is captured on the FPP host and streamed to your browser on the LAN. The browser never requests camera or microphone permission, and no camera is used. Auto capture uses only a PipeWire/PulseAudio monitor or an ALSA loopback; explicitly selecting PulseAudio/ALSA in Config can capture a physical microphone or line-in input, so the plugin declares microphone access with no storage. Captured audio is streamed only to browsers on your LAN and is never written to disk. The plugin has no telemetry, advertising, or donations and sends nothing off-box itself. Exact sync streams media files from FPP's media tree to browsers on your LAN; the live fallback captures FPP's audio output. Your browser stores volume and Exact-sync preferences; mute is never saved.</p>
+<p>Audio is captured on the FPP host and streamed to your browser on the LAN. The browser never requests camera or microphone permission, and no camera is used. Auto capture uses only a PipeWire/PulseAudio monitor or an ALSA loopback; explicitly selecting PulseAudio/ALSA in Config can capture a physical microphone or line-in input, so the plugin declares microphone access with no storage. Save validates explicit device names against detected hardware. Captured audio is streamed only to browsers on your LAN and is never written to disk. The plugin has no telemetry, advertising, or donations and sends nothing off-box itself (only localhost FPP and optional plugin APIs are queried). Exact sync streams media files from FPP's media tree to browsers on your LAN; the live fallback captures FPP's audio output. Volatile runtime state lives in RAM; duration metadata, settings, and logs stay on the FPP host. Your browser stores volume and Exact-sync preferences in localStorage, plus an ephemeral listener-slot ID in sessionStorage; mute is never saved.</p>
 
 <p>Press <b>F1</b> again to close. Each page's <b>?</b> icons give field-level help; F1 gives page-level help.</p>
