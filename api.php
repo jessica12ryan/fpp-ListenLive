@@ -967,13 +967,21 @@ function fppListenLiveGetAfterHoursStatus() {
 // says so; a configured stream list alone is not playback.
 function fppListenLiveAfterHoursIsPlaying($ah) {
     if (!is_array($ah)) return false;
+    // After Hours getDetails reports playback as data.musicIsRunning. Older
+    // responses/tests used isPlaying/playing or per-stream status entries.
+    if (array_key_exists('musicIsRunning', $ah)) return !empty($ah['musicIsRunning']);
+    if (!empty($ah['data']) && is_array($ah['data']) &&
+        array_key_exists('musicIsRunning', $ah['data'])) {
+        return !empty($ah['data']['musicIsRunning']);
+    }
     foreach (['isPlaying', 'playing'] as $k) {
-        if (isset($ah[$k])) return !empty($ah[$k]);
+        if (array_key_exists($k, $ah)) return !empty($ah[$k]);
     }
     if (!empty($ah['data']) && is_array($ah['data'])) {
         foreach ($ah['data'] as $item) {
             if (!is_array($item)) continue;
-            if (!empty($item['isPlaying']) || !empty($item['playing'])) return true;
+            if (!empty($item['isPlaying']) || !empty($item['playing']) ||
+                !empty($item['musicIsRunning'])) return true;
             if (isset($item['status']) && $item['status'] === 'playing') return true;
         }
     }
@@ -1057,15 +1065,27 @@ function fppListenLiveGetDetectedMedia($fppStatus = null) {
     $ah = fppListenLiveGetAfterHoursStatus();
     if ($ah && fppListenLiveAfterHoursIsPlaying($ah)) {
         if (isset($ah['data']) && is_array($ah['data'])) {
+            // Current After Hours getDetails: data is an associative payload
+            // with musicIsRunning plus the active stream fields.
+            if (!empty($ah['data']['musicIsRunning']) ||
+                !empty($ah['data']['isPlaying']) || !empty($ah['data']['playing']) ||
+                (isset($ah['data']['status']) && $ah['data']['status'] === 'playing')) {
+                $url = $ah['data']['url'] ?? $ah['data']['streamUrl'] ?? $ah['data']['stream_url'] ?? '';
+                if ($url) return ['path' => null, 'type' => 'afterhours', 'media' => $url, 'ahStatus' => $ah, 'streamUrl' => $url];
+            }
+            // Older list-shaped response: one entry per configured stream.
             foreach ($ah['data'] as $stream) {
                 if (!is_array($stream)) continue;
                 if (!empty($stream['isPlaying']) || !empty($stream['playing']) ||
+                    !empty($stream['musicIsRunning']) ||
                     (isset($stream['status']) && $stream['status'] === 'playing')) {
-                    $url = $stream['url'] ?? $stream['streamUrl'] ?? '';
+                    $url = $stream['url'] ?? $stream['streamUrl'] ?? $stream['stream_url'] ?? '';
                     if ($url) return ['path' => null, 'type' => 'afterhours', 'media' => $url, 'ahStatus' => $ah, 'streamUrl' => $url];
                 }
             }
         }
+        $topUrl = $ah['url'] ?? $ah['streamUrl'] ?? $ah['stream_url'] ?? '';
+        if ($topUrl) return ['path' => null, 'type' => 'afterhours', 'media' => $topUrl, 'ahStatus' => $ah, 'streamUrl' => $topUrl];
         return ['path' => null, 'type' => 'afterhours', 'media' => 'after-hours stream', 'ahStatus' => $ah];
     }
     return null;
@@ -2015,6 +2035,7 @@ function fppListenLiveMediaStreamEndpoint() {
             header('X-Channels: 2');
             header('X-Seek: ' . sprintf('%.3f', max(0, $seek)));
             if ($duration > 0) header('X-Duration: ' . sprintf('%.3f', $duration));
+            if ($durationKnown > 0) header('X-Media-Duration: ' . sprintf('%.3f', $durationKnown));
         } else {
             $body = escapeshellarg($ffmpeg) . ' -nostdin -hide_banner -loglevel error -accurate_seek -ss ' .
                    $seekArg . ' -i ' . escapeshellarg($path) . $durArg .
@@ -2090,9 +2111,15 @@ function fppListenLiveSaveEndpoint() {
     if ($clean['pulse_source'] === '') $clean['pulse_source'] = 'auto';
     $clean['alsa_device'] = trim((string)($clean['alsa_device'] ?? 'default'));
     if ($clean['alsa_device'] === '') $clean['alsa_device'] = 'default';
-    if (!preg_match('/^[A-Za-z0-9_.:,-]{1,128}$/', $clean['pulse_source']) ||
-        !preg_match('/^[A-Za-z0-9_.:,-]{1,128}$/', $clean['alsa_device'])) {
-        return fppListenLiveJson(['success' => false, 'error' => 'Invalid capture device name']);
+    // Device names come from detected hardware listings (for example ALSA's
+    // hw:CARD=Loopback,DEV=0). Only reject control/NUL bytes and overlong
+    // values here; exact membership in the detected lists below is the real
+    // validation, so every device the plugin lists can be saved.
+    foreach (['pulse_source', 'alsa_device'] as $devKey) {
+        $devVal = (string)$clean[$devKey];
+        if (strlen($devVal) > 256 || preg_match('/[\x00-\x1F\x7F]/', $devVal)) {
+            return fppListenLiveJson(['success' => false, 'error' => 'Invalid capture device name']);
+        }
     }
     if ($clean['pulse_source'] !== 'auto' || $clean['alsa_device'] !== 'default') {
         $detection = fppListenLiveDetectAudioSources();

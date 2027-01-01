@@ -73,6 +73,39 @@ if (engine.scheduled.length !== 7) fail('expected 7 future slices, got ' + engin
 if (Math.abs(engine.scheduled[0].when - 10.5) > 0.001) fail('first future slice should start at 10.5');
 if (Math.abs(engine.nextSeek - 14) > 0.001) fail('late slice still advances content cursor');
 
+// A positive short tail block (under the old 256-frame floor) is valid audio;
+// only a truly empty buffer is an error.
+engine.ctx.currentTime = 0;
+engine.scheduled = [];
+engine.late = 0;
+engine.nextSeek = -1;
+engine.nextWhen = 0;
+const shortTail = new Int16Array(100 * 2);
+if (!engine.scheduleBlock(shortTail, 44100, 2, 1, 0)) fail('short positive tail was rejected');
+if (engine.scheduled.length !== 1) fail('short positive tail did not schedule one slice');
+let emptyThrew = false;
+try { engine.scheduleBlock(new Int16Array(0), 44100, 2, 1, 0); }
+catch (e) { emptyThrew = /empty PCM chunk/.test(e.message); }
+if (!emptyThrew) fail('zero-length PCM block did not raise empty PCM chunk');
+
+// Decoded tails often end before ffprobe duration: empty/short near-end blocks
+// are clean EOF, while an empty mid-song block remains a real failure.
+{
+  const detectTailEnd = extractMethod('    detectTailEnd: function(seek, want, duration, res, sr, ch) {').detectTailEnd;
+  const empty204 = detectTailEnd(4.99, 0.03, 5.0, { empty: true, duration: 5.0 }, 44100, 2);
+  if (empty204 !== 5.0) fail('204 tail was not classified as EOF');
+  const empty200 = detectTailEnd(4.98, 0.05, 5.0, { buf: new ArrayBuffer(0) }, 44100, 2);
+  if (Math.abs(empty200 - 4.98) > 0.001) fail('empty 200 tail was not classified as EOF');
+  const shortActual = new Int16Array(Math.floor(0.88 * 44100) * 2).buffer;
+  const shortEnd = detectTailEnd(4.0, 1.03, 5.0, { buf: shortActual }, 44100, 2);
+  if (Math.abs(shortEnd - 4.88) > 0.01) fail('short final block end was ' + shortEnd);
+  const midEmpty = detectTailEnd(1.0, 4.0, 30.0, { buf: new ArrayBuffer(0) }, 44100, 2);
+  if (midEmpty !== -1) fail('empty mid-song block must still fail');
+  const fullTail = new Int16Array(Math.floor(1.03 * 44100) * 2).buffer;
+  const fullEnd = detectTailEnd(4.0, 1.03, 5.0, { buf: fullTail }, 44100, 2);
+  if (fullEnd !== -1) fail('full-length final block must schedule normally');
+}
+
 // Fallback must revive the native stream. The bridge is no longer suspended,
 // so resumeNative() may not be gated on a flag that is never set true.
 const rnMarker = '    resumeNative: function() {';
@@ -225,18 +258,20 @@ console.warn = origWarn;
 // The first exact block must not request past EOF when waiting for a repeat.
 {
   const primeFill = extractMethod('    primeFill: function() {');
+  const markMediaEnded = extractMethod('    markMediaEnded: function(endSeek) {');
+  const resetMediaEnd = extractMethod('    resetMediaEnd: function() {');
+  const detectTailEnd = extractMethod('    detectTailEnd: function(seek, want, duration, res, sr, ch) {');
   let requestCalls = 0;
-  let retryScheduled = 0;
-  const realSetTimeout = global.setTimeout;
-  global.setTimeout = function (fn, ms) { retryScheduled = ms; return 0; };
   global.llMasterClock = { masterNow: () => 29.99 };
-  const pe = Object.assign({}, primeFill, {
+  const pe = Object.assign({}, primeFill, markMediaEnded, resetMediaEnd, detectTailEnd, {
     active: true,
     ctx: { state: 'running', currentTime: 0, resume() {} },
     anchored: true,
     fallbackActive: false,
     fetching: 0,
     generation: 1,
+    mediaEnded: false,
+    effectiveEnd: -1,
     lastSync: { media: 'eof.mp3', duration: 30, has_duration: true, master_seconds: 29.5 },
     targetLatency: 0.5,
     blockSeconds: 4,
@@ -246,9 +281,8 @@ console.warn = origWarn;
     requestBlock() { requestCalls++; return Promise.resolve(); }
   });
   pe.primeFill();
-  global.setTimeout = realSetTimeout;
   if (requestCalls !== 0) fail('primeFill requested /media past EOF');
-  if (retryScheduled !== 250) fail('primeFill EOF guard should retry after 250ms, got ' + retryScheduled);
+  if (!pe.mediaEnded) fail('primeFill EOF guard did not mark end of media');
 }
 
 // FPP pause is a distinct transport state: stop scheduled exact audio and
@@ -308,6 +342,25 @@ console.warn = origWarn;
 
   global.fetch = function () {
     return Promise.resolve({
+      ok: true, status: 200,
+      headers: {
+        get: function (h) {
+          if (h === 'X-Sample-Rate') return '44100';
+          if (h === 'X-Channels') return '2';
+          if (h === 'X-Media-Duration') return '5.250';
+          return null;
+        }
+      },
+      arrayBuffer: () => Promise.resolve(new ArrayBuffer(0))
+    });
+  };
+  const pcmBlock = await rb.requestBlock(1, 'media?x', 100);
+  if (pcmBlock.duration !== 5.25 || pcmBlock.info.ch !== 2) {
+    fail('requestBlock did not surface X-Media-Duration on a PCM 200 response');
+  }
+
+  global.fetch = function () {
+    return Promise.resolve({
       ok: false, status: 503,
       text: () => Promise.resolve('{"success":false,"error":"Too many active Listen Live listeners"}')
     });
@@ -316,6 +369,86 @@ console.warn = origWarn;
   try { await rb.requestBlock(1, 'media?x', 100); }
   catch (e) { serverError = e.message; }
   if (!/Too many active/.test(serverError)) fail('requestBlock did not preserve server error detail');
+
+  // A short final PCM block must not be treated as a failed chunk, must not
+  // clear queued audio, and must stop further requests for this track.
+  {
+    const fill = extractMethod('    fill: function() {');
+    const markMediaEnded = extractMethod('    markMediaEnded: function(endSeek) {');
+    const resetMediaEnd = extractMethod('    resetMediaEnd: function() {');
+    const detectTailEnd = extractMethod('    detectTailEnd: function(seek, want, duration, res, sr, ch) {');
+    global.llListener = { url: (u) => u };
+    let requests = 0, clears = 0, statusText = '', scheduledCalls = 0;
+    const tailBuf = new Int16Array(Math.floor(0.88 * 44100) * 2).buffer;
+    const realSetTimeout2 = global.setTimeout;
+    global.setTimeout = function () { return 0; };
+    const fe = Object.assign({}, fill, markMediaEnded, resetMediaEnd, detectTailEnd, {
+      active: true, ctx: { state: 'running', currentTime: 1, resume() {} },
+      anchored: true, fallbackActive: false, blocked: false, mediaEnded: false,
+      pendingCutover: false, fetching: 0, generation: 1, retryAt: 0, failCount: 0,
+      nextSeek: 4.0, nextWhen: 1.0, targetLatency: 0.5, blockSeconds: 4.0,
+      prefetchDepth: 5.0, lastError: '',
+      lastSync: { media: 'song.mp3', has_duration: true, duration: 5.0, playback_epoch: 'e1' },
+      scheduled: [{ when: 0, end: 10, seek: 0, src: { stop() {} }, gain: {} }],
+      clearQueue() { clears++; },
+      correct() { return false; },
+      status(s) { statusText = s; },
+      scheduleBlock() { scheduledCalls++; return true; },
+      requestBlock() {
+        requests++;
+        return Promise.resolve({ buf: tailBuf, info: { sr: 44100, ch: 2 } });
+      }
+    });
+    fe.fill();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    global.setTimeout = realSetTimeout2;
+    if (requests !== 1) fail('short tail triggered ' + requests + ' requests instead of 1');
+    if (clears !== 0) fail('short tail cleared queued audio');
+    if (fe.failCount !== 0) fail('short tail incremented failure count');
+    if (!fe.mediaEnded) fail('short tail did not mark end of media');
+    if (scheduledCalls !== 1) fail('short tail did not schedule its remaining audio');
+    if (statusText !== 'end of media') fail('short tail status was ' + statusText);
+    fe.fill();
+    if (requests !== 1) fail('fill requested /media again after end of media');
+  }
+
+  // A 204 end-of-media response also keeps queued audio and stays ended until
+  // onSync resets the state for the next track/repeat.
+  {
+    const fill = extractMethod('    fill: function() {');
+    const markMediaEnded = extractMethod('    markMediaEnded: function(endSeek) {');
+    const resetMediaEnd = extractMethod('    resetMediaEnd: function() {');
+    const detectTailEnd = extractMethod('    detectTailEnd: function(seek, want, duration, res, sr, ch) {');
+    global.llListener = { url: (u) => u };
+    let requests = 0, clears = 0;
+    const realSetTimeout3 = global.setTimeout;
+    global.setTimeout = function () { return 0; };
+    const fe = Object.assign({}, fill, markMediaEnded, resetMediaEnd, detectTailEnd, {
+      active: true, ctx: { state: 'running', currentTime: 1, resume() {} },
+      anchored: true, fallbackActive: false, blocked: false, mediaEnded: false,
+      pendingCutover: false, fetching: 0, generation: 1, retryAt: 0, failCount: 0,
+      nextSeek: 4.9, nextWhen: 1.0, targetLatency: 0.5, blockSeconds: 4.0,
+      prefetchDepth: 5.0, lastError: '',
+      lastSync: { media: 'eof.mp3', has_duration: true, duration: 5.0, playback_epoch: 'e2' },
+      scheduled: [{ when: 0, end: 10, seek: 0, src: { stop() {} }, gain: {} }],
+      clearQueue() { clears++; },
+      correct() { return false; },
+      status() {},
+      scheduleBlock() { fail('204 tail should not schedule a block'); },
+      requestBlock() {
+        requests++;
+        return Promise.resolve({ empty: true, duration: 4.9 });
+      }
+    });
+    fe.fill();
+    await Promise.resolve(); await Promise.resolve(); await Promise.resolve();
+    global.setTimeout = realSetTimeout3;
+    if (requests !== 1) fail('204 tail triggered ' + requests + ' requests');
+    if (clears !== 0) fail('204 tail cleared queued audio');
+    if (!fe.mediaEnded || fe.effectiveEnd !== 4.9) fail('204 tail did not mark end of media');
+    fe.resetMediaEnd();
+    if (fe.mediaEnded) fail('resetMediaEnd did not clear ended state');
+  }
 
   console.log('exact_audio_test: all checks passed');
 })().catch(function (e) { fail(e && e.stack ? e.stack : String(e)); });

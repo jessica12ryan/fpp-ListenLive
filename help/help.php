@@ -26,7 +26,7 @@
 </ul>
 
 <h4>How It Works</h4>
-<p>The Listen page reads <code>api/plugin/fpp-ListenLive/sync</code> (a PHP wrapper around the native MultiSync clock at <code>/api/plugin-apis/ListenLive/sync</code>, with a PHP status-poll fallback), fetches raw PCM blocks from <code>api/plugin/fpp-ListenLive/media?file=...&amp;seek=...&amp;duration=4&amp;format=pcm</code>, slices them into 0.5 s AudioBuffers, and schedules them with Web Audio. If block playback fails repeatedly, it switches to <code>api/plugin/fpp-ListenLive/stream</code>, which captures FPP's live audio output (the best-effort live fallback), with unmeasured browser buffering, so it is not frame-locked.</p>
+<p>The Listen page reads <code>api/plugin/fpp-ListenLive/sync</code> (a PHP wrapper around the native MultiSync clock at <code>/api/plugin-apis/ListenLive/sync</code>, with a PHP status-poll fallback), fetches raw PCM blocks from <code>api/plugin/fpp-ListenLive/media?file=...&amp;seek=...&amp;duration=4&amp;format=pcm</code>, slices them into 0.5 s AudioBuffers, and schedules them with Web Audio. A decoded tail that ends slightly before the reported duration is treated as natural EOF (queued tail audio is kept), and BackgroundMusic/AfterHours playback (including After Hours <code>data.musicIsRunning</code>) is recognized for auto-start. If block playback fails repeatedly, it switches to <code>api/plugin/fpp-ListenLive/stream</code>, which captures FPP's live audio output (the best-effort live fallback), with unmeasured browser buffering, so it is not frame-locked.</p>
 
 <h4>Requirements</h4>
 <ul>

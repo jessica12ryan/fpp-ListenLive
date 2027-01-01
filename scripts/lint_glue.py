@@ -436,9 +436,12 @@ if not save_ep:
 else:
     se = save_ep.group(0)
     for required in ("Invalid capture device name", "Pulse source is not a detected capture device",
-                     "ALSA device is not a detected capture device", "allowedPulse", "allowedAlsa"):
+                     "ALSA device is not a detected capture device", "allowedPulse", "allowedAlsa",
+                     "strlen($devVal) > 256", "x00-\\x1F"):
         if required not in se:
             fail("fppListenLiveSaveEndpoint() missing device validation: %s" % required)
+    if "A-Za-z0-9_.:,-" in se:
+        fail("fppListenLiveSaveEndpoint() must accept every detected device name (including '=')")
 
 # 19. Chromium pause bridge events must not tear down exact Web Audio.
 pause_ev = re.search(r"addEventListener\('pause', function\(\) \{.*?\n        \}\);", listen, re.S)
@@ -522,6 +525,18 @@ if "end of media" not in listen or "duration - 0.02" not in listen:
     fail("listen.php missing EOF guard for repeat/seek scheduling")
 if "HTTP/1.1 204 No Content" not in api or "HTTP/1.1 416 Range Not Satisfiable" not in api:
     fail("api.php /media must bound EOF with 204 (PCM) / 416 (other)")
+for token in ("detectTailEnd", "markMediaEnded", "mediaEnded", "effectiveEnd", "totalFrames <= 0"):
+    if token not in listen:
+        fail("listen.php missing early-EOF/short-tail handling component: %s" % token)
+if "totalFrames < 256" in listen:
+    fail("listen.php must accept positive short tail blocks instead of rejecting <256 frames")
+ended_fn = re.search(r"markMediaEnded: function\(endSeek\) \{.*?\n    \},", listen, re.S)
+if not ended_fn or "clearQueue" in ended_fn.group(0):
+    fail("markMediaEnded() must not clear already-queued tail audio")
+if "X-Media-Duration" not in api:
+    fail("api.php /media must report X-Media-Duration for PCM responses")
+if "resp.headers.get('X-Media-Duration')" not in listen:
+    fail("listen.php requestBlock() must read X-Media-Duration")
 if "retryAt" not in listen or "performance.now() >= self.retryAt" not in listen:
     fail("listen.php retry backoff must be respected by the /sync watchdog")
 if "self.retryAt = performance.now() + delay" not in listen:
@@ -531,21 +546,34 @@ if "fallbackRetryTimer" not in listen or "10500" not in listen:
 if "handleNativeStreamError: function(e)" not in listen or "lastError" not in listen:
     fail("listen.php must preserve and display server failure details")
 
-# 24. Native plugin unload is safe during active sequence/MultiSync traffic.
+# 24. Native plugin unload is safe during active sequence/MultiSync traffic and
+#     no FPP callback can wait for an HTTP reader.
 for token in ("shutdown() override", "m_shutdown.exchange(true)", "removeMultiSyncPlugin(this)",
               "std::atomic<bool> m_shutdown", "FPP_PLUGIN_SUPPORTS_UNLOAD()",
-              "Snapshot snapshot()", "position_epoch"):
+              "std::shared_ptr<const Snapshot> snapshot() const", "position_epoch",
+              "try_to_lock", "std::atomic_store_explicit", "std::atomic_load_explicit",
+              "m_writeMutex"):
     if token not in cpp:
         fail("src/FPPListenLiveSync.cpp missing safe unload/snapshot component: %s" % token)
 if re.search(r"~FPPListenLiveSyncPlugin\(\)\s*\{[^{}]*removeMultiSyncPlugin", cpp, re.S):
     fail("destructor must not unregister MultiSync; shutdown() owns idempotent unload")
-if "m_mutex" in cpp[cpp.find("std::string syncJson()"):cpp.find("std::string clockJson()")]:
-    fail("syncJson() must serialize from a snapshot without holding m_mutex")
+if "m_mutex" in cpp:
+    fail("FPPListenLiveSync.cpp must not share a mutex between HTTP handlers and FPP callbacks")
+record_fn = cpp[cpp.find("void recordSync("):cpp.find("// Returns the state to report")]
+if "try_to_lock" not in record_fn or "lock_guard" in record_fn:
+    fail("recordSync() must try_lock and skip rather than waiting on FPP's output thread")
+snap_fn = cpp[cpp.find("std::shared_ptr<const Snapshot> snapshot() const"):cpp.find("std::string syncJson()")]
+if "atomic_load" not in snap_fn or "m_writeMutex" in snap_fn or "lock_guard" in snap_fn:
+    fail("snapshot() must load the published state atomically without producer locks")
+sync_fn = cpp[cpp.find("std::string syncJson()"):cpp.find("std::string clockJson()")]
+if any(tok in sync_fn for tok in ("m_writeMutex", "lock_guard", "unique_lock")):
+    fail("syncJson() must serialize without taking the producer lock")
 
 # 25. Optional plugin probing/AfterHours handling and listener/status details.
 for token in ("fppListenLiveOptionalPluginInstalled", "fppListenLivePluginProbeState",
               "fppListenLiveProbeBackgroundMusicStatus", "fppListenLiveProbeAfterHoursStatus",
-              "fppListenLiveAfterHoursIsPlaying", "background_installed", "afterhours_playing"):
+              "fppListenLiveAfterHoursIsPlaying", "musicIsRunning",
+              "background_installed", "afterhours_playing"):
     if token not in api:
         fail("api.php missing optional plugin/AfterHours handling: %s" % token)
 for token in ("background_installed", "afterhours_installed", "afterhours_responding"):

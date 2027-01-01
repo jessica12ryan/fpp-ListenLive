@@ -368,6 +368,8 @@ var llExactAudio = {
     lastFallbackAt: 0,
     fallbackRetryTimer: null,
     pendingCutover: false,
+    mediaEnded: false,
+    effectiveEnd: -1,
     scheduled: [],
     generation: 0,
     fetching: 0,
@@ -498,6 +500,8 @@ var llExactAudio = {
         this.lastError = '';
         this.idleCount = 0;
         this.endedState = false;
+        this.mediaEnded = false;
+        this.effectiveEnd = -1;
         this.polling = false;
         this.nextSeek = -1;
         this.nextWhen = 0;
@@ -567,7 +571,12 @@ var llExactAudio = {
                 sr: parseInt(resp.headers.get('X-Sample-Rate'), 10) || 44100,
                 ch: parseInt(resp.headers.get('X-Channels'), 10) || 2
             };
-            return resp.arrayBuffer().then(function(buf) { return { buf: buf, info: info }; });
+            var mediaDur = parseFloat(resp.headers.get('X-Media-Duration'));
+            return resp.arrayBuffer().then(function(buf) {
+                var out = { buf: buf, info: info };
+                if (!isNaN(mediaDur) && mediaDur > 0) out.duration = mediaDur;
+                return out;
+            });
         }).then(function(res) {
             clearTimeout(timer);
             if (self.fetchController === controller) self.fetchController = null;
@@ -601,6 +610,8 @@ var llExactAudio = {
         this.mediaName = null;
         this.mediaKey = null;
         this.endedState = false;
+        this.mediaEnded = false;
+        this.effectiveEnd = -1;
         this.fallbackActive = false;
         this.retryAt = 0;
         llPlayer.syncNativeMute();
@@ -690,6 +701,7 @@ var llExactAudio = {
             this.pendingCutover = false;
             this.transitionUntil = performance.now() + 1500;
             if (typeof llPlayer !== 'undefined') llPlayer.endTrackChange();
+            this.resetMediaEnd();
             this.hardResync(llMasterClock.masterNow(), 'new track', this.targetLatency);
             this.fill();
             return;
@@ -740,6 +752,7 @@ var llExactAudio = {
             this.mediaName = d.media;
             this.playbackEpoch = playbackEpoch;
             this.lastJumpEpoch = llMasterClock.jumpEpoch;
+            this.resetMediaEnd();
             this.reanchor();
             this.fill();
             return;
@@ -765,6 +778,7 @@ var llExactAudio = {
             else if (typeof llPlayer !== 'undefined') llPlayer.syncNativeMute();
             this.clearQueue(true);
             if (typeof llPlayer !== 'undefined') llPlayer.endTrackChange();
+            this.resetMediaEnd();
             this.hardResync(llMasterClock.masterNow(), 'new track', this.targetLatency);
             this.fill();
             return;
@@ -785,6 +799,7 @@ var llExactAudio = {
             if (typeof llPlayer !== 'undefined' && llPlayer.resumeNative) llPlayer.resumeNative();
             else if (typeof llPlayer !== 'undefined') llPlayer.syncNativeMute();
             this.clearQueue(true);
+            this.resetMediaEnd();
             this.hardResync(llMasterClock.masterNow(), 'repeat/seek', this.targetLatency);
             this.fill();
             return;
@@ -942,11 +957,53 @@ var llExactAudio = {
         }, delay);
     },
 
+    resetMediaEnd: function() {
+        this.mediaEnded = false;
+        this.effectiveEnd = -1;
+    },
+
+    // Mark the current media/epoch as finished. Keep the AudioContext and the
+    // sync poller alive, and never clear already-scheduled audio: the queue is
+    // the correct tail of the song and must be allowed to finish. onSync resets
+    // this state when the next track/repeat/seek arrives.
+    markMediaEnded: function(endSeek) {
+        this.mediaEnded = true;
+        this.effectiveEnd = (typeof endSeek === 'number' && endSeek > 0) ? endSeek : 0;
+        this.needPrime = false;
+        this.failCount = 0;
+        this.retryAt = 0;
+        this.lastError = '';
+    },
+
+    // Decoded audio often ends 20-150 ms before ffprobe's reported duration.
+    // A 204 (empty) or short positive PCM tail near the end of the file is a
+    // clean EOF, not a failed request. Returns the effective end position, or
+    // -1 when this is a normal block / real mid-song failure.
+    detectTailEnd: function(seek, want, duration, res, sr, ch) {
+        if (!res) return -1;
+        var known = (res.duration > 0) ? res.duration :
+            ((typeof duration === 'number' && duration > 0) ? duration : 0);
+        if (res.empty) {
+            return known > 0 ? known : Math.max(0, seek);
+        }
+        if (!res.buf) return -1;
+        var totalFrames = Math.floor(res.buf.byteLength / (2 * (ch || 2)));
+        var actual = totalFrames / (sr || 44100);
+        if (!(known > 0)) return -1;
+        var requestedEnd = seek + (want || 0);
+        var nearEnd = requestedEnd >= known - 0.1 || (seek + actual) >= known - 0.5;
+        if (!nearEnd) return -1;
+        if (totalFrames === 0 || actual < (want || 0) - 0.05) {
+            return Math.max(seek, Math.min(known, seek + actual));
+        }
+        return -1;
+    },
+
     // Slice a decoded PCM block into contiguous AudioBuffers. Kept as a method
     // (not an inline promise callback) so `this` is always the exact engine.
     scheduleBlock: function(pcm, sr, ch, baseWhen, baseSeek) {
         var totalFrames = Math.floor(pcm.length / ch);
-        if (totalFrames < 256) throw new Error('empty PCM chunk');
+        if (totalFrames <= 0) throw new Error('empty PCM chunk');
         var stepFrames = Math.max(1, Math.floor(this.chunkSeconds * sr));
         var now2 = this.ctx.currentTime;
         var frame = 0, cursorWhen = baseWhen, cursorSeek = baseSeek;
@@ -989,6 +1046,7 @@ var llExactAudio = {
     // slow RTT cannot make it late. Steady-state offset stays targetLatency.
     primeFill: function() {
         if (!this.active || !this.ctx || !this.anchored || this.fallbackActive || this.blocked) return;
+        if (this.mediaEnded) return;
         if (this.fetching === this.generation) return;
         if (performance.now() < this.retryAt) return;
         var self = this;
@@ -1001,9 +1059,9 @@ var llExactAudio = {
         var seek = Math.max(0, Math.round((m + this.targetLatency) * 1000) / 1000);
         var duration = (d.has_duration && typeof d.duration === 'number') ? d.duration : 0;
         if (duration > 0 && seek >= duration - 0.02) {
-            this.needPrime = true;
+            this.markMediaEnded(duration);
             this.status('end of media');
-            return setTimeout(function() { self.fill(); }, 250);
+            return;
         }
         var want = this.blockSeconds;
         if (duration > 0 && seek + want > duration) want = Math.max(0.02, duration - seek + 0.03);
@@ -1022,9 +1080,8 @@ var llExactAudio = {
             }
             if (res.empty) {
                 self.fetching = 0;
-                self.needPrime = true;
+                self.markMediaEnded(res.duration > 0 ? res.duration : duration);
                 self.status('end of media');
-                setTimeout(function() { self.fill(); }, 250);
                 return;
             }
             var sr = res.info.sr, ch = res.info.ch;
@@ -1050,6 +1107,24 @@ var llExactAudio = {
             var pcm = new Int16Array(res.buf);
             var totalFrames = Math.floor(pcm.length / ch);
             var skipFrames = Math.max(0, Math.round(skip * sr));
+            var tailEnd = self.detectTailEnd(seek, want, duration, res, sr, ch);
+            if (tailEnd >= 0) {
+                self.fetching = 0;
+                if (self.ctx.state !== 'running') {
+                    self.markMediaEnded(tailEnd);
+                    self.blockExact('AudioContext suspended');
+                    return;
+                }
+                if (totalFrames > 0 && skipFrames < totalFrames && skip >= -0.02) {
+                    if (skipFrames > 0) pcm = pcm.subarray(skipFrames * ch);
+                    if (pcm.length >= ch) {
+                        self.scheduleBlock(pcm, sr, ch, self.ctx.currentTime + self.targetLatency, Math.max(seek, targetSeek));
+                    }
+                }
+                self.markMediaEnded(tailEnd);
+                self.status('end of media');
+                return;
+            }
             if (skip < -0.02 || skipFrames >= totalFrames - 64) {
                 self.fetching = 0;
                 self.needPrime = true;
@@ -1091,6 +1166,7 @@ var llExactAudio = {
 
     fill: function() {
         if (!this.active || !this.ctx || !this.anchored || this.fallbackActive || this.blocked) return;
+        if (this.mediaEnded) return;
         if (this.pendingCutover) return;
         if (performance.now() < this.retryAt) return;
         if (this.needPrime) { this.primeFill(); return; }
@@ -1117,7 +1193,9 @@ var llExactAudio = {
         }
         var duration = (d.has_duration && typeof d.duration === 'number') ? d.duration : 0;
         if (duration > 0 && this.nextSeek >= duration - 0.02) {
-            return setTimeout(function() { self.fill(); }, 250);
+            this.markMediaEnded(duration);
+            this.status('end of media');
+            return;
         }
         var seek = Math.max(0, Math.round(this.nextSeek * 1000) / 1000);
         // One ffmpeg process decodes a multi-second block; the browser slices
@@ -1139,9 +1217,8 @@ var llExactAudio = {
             }
             if (res.empty) {
                 self.fetching = 0;
-                self.needPrime = true;
+                self.markMediaEnded(res.duration > 0 ? res.duration : duration);
                 self.status('end of media');
-                setTimeout(function() { self.fill(); }, 250);
                 return;
             }
             var sr = res.info.sr, ch = res.info.ch;
@@ -1152,6 +1229,16 @@ var llExactAudio = {
                 self.fetching = 0;
                 self.needPrime = true;
                 self.blockExact('AudioContext suspended');
+                return;
+            }
+            var tailEnd = self.detectTailEnd(seek, want, duration, res, sr, ch);
+            if (tailEnd >= 0) {
+                self.fetching = 0;
+                if (pcm.length >= ch) {
+                    self.scheduleBlock(pcm, sr, ch, when, seek);
+                }
+                self.markMediaEnded(tailEnd);
+                self.status('end of media');
                 return;
             }
             if (!self.scheduleBlock(pcm, sr, ch, when, seek)) {
@@ -2092,6 +2179,13 @@ var llPlayer = {
                     if (media.playlist || media.count !== "0") media = JSON.stringify(media);
                     else media = '';
                 }
+                // When FPP itself is idle but BackgroundMusic/AfterHours is
+                // driving audio, use the detected media so the page can
+                // auto-start and show what is playing.
+                if ((!media || media === 'false' || media === '') && isBackgroundPlaying &&
+                    d.fallback_media && d.fallback_media.media) {
+                    media = d.fallback_media.media;
+                }
                 // Media key is needed by the timing dedup below as well as by
                 // track-change detection later in this poll, so compute it once
                 // here before either use (var hoisting made it undefined below).
@@ -2176,8 +2270,8 @@ var llPlayer = {
                             try { navigator.mediaSession.metadata = null; } catch(e) {}
                         }
                     }
-                    if (isBackgroundPlaying && !s.current_song && d.background_status) {
-                        var bgType = d.background_status ? 'background' : 'afterhours';
+                    if (isBackgroundPlaying && !s.current_song && (bgPlaying || d.afterhours_playing)) {
+                        var bgType = bgPlaying ? 'background' : 'afterhours';
                         $('#ll_nowplaying').html(escHtml(media) + ' <span class="ll-badge" style="background:var(--bs-success);color:var(--bs-white);font-size:11px;">via ' + escHtml(bgType) + '</span>');
                     }
                 }
@@ -2238,7 +2332,7 @@ var llPlayer = {
                     if (!fppdReachable && !isBackgroundPlaying) {
                         $('#ll_status_text').html('<span class="text-warning">FPPD not reachable — click Play to try the live fallback anyway (Now Playing unavailable)</span>');
                     } else if (isBackgroundPlaying) {
-                        $('#ll_status_text').html('<span class="text-success">Background music active — click Play to listen</span>');
+                        $('#ll_status_text').html('<span class="text-success">Background music or AfterHours active — click Play to listen</span>');
                     } else if (isPlaying) {
                         $('#ll_status_text').html('<span class="text-warning">FPP is playing — click Play to listen</span>');
                     } else {

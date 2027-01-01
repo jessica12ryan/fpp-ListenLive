@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cmath>
 #include <mutex>
+#include <memory>
 #include <atomic>
 #include <chrono>
 // FPP's portability shim picks the right jsoncpp header on Debian and macOS.
@@ -50,6 +51,7 @@ public:
         : FPPPlugin("fpp-ListenLive"),
           m_epochWall(wallClockMs())
     {
+        publishLocked();
         LogInfo(VB_PLUGIN, "Initializing ListenLive Sync Plugin (MultiSync sequence+media, exact)\n");
         MultiSync::INSTANCE.addMultiSyncPlugin(this);
     }
@@ -155,12 +157,13 @@ public:
         int size = 0;
         if (playlist.isMember("name") && playlist["name"].isString()) name = playlist["name"].asString();
         if (playlist.isMember("size") && playlist["size"].isInt()) size = playlist["size"].asInt();
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<std::mutex> lock(m_writeMutex);
         m_lastPlaylist = name;
         m_lastPlaylistAction = action;
         m_lastPlaylistSize = size;
         m_lastPlaylistItem = item;
         m_lastPlaylistMono = monotonicMs();
+        publishLocked();
     }
 
 #ifdef PM_HAVE_NOARG_REGISTER_APIS
@@ -222,17 +225,30 @@ private:
         uint64_t epoch = 0;
     };
 
+    // Immutable reader-visible state. Audio/HTTP handlers load the published
+    // snapshot atomically and never take the producer lock.
+    struct Snapshot {
+        SyncState media;
+        SyncState seq;
+        std::string playlist;
+        std::string playlistAction;
+        int playlistSize = 0;
+        int playlistItem = 0;
+        int64_t playlistMono = 0;
+    };
+
     void openPacket(SyncState &st, const std::string &filename)
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<std::mutex> lock(m_writeMutex);
         if (st.file != filename || st.seen) st.epoch++;
         st.file = filename;
         st.seen = true;
+        publishLocked();
     }
 
     void startPacket(SyncState &st, const std::string &filename)
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<std::mutex> lock(m_writeMutex);
         st.epoch++;
         st.file = filename;
         st.seconds = 0.0f;
@@ -241,17 +257,19 @@ private:
         st.half = 0;
         st.frames = -1;
         st.seen = true;
+        publishLocked();
     }
 
     void stopPacket(SyncState &st)
     {
-        std::lock_guard<std::mutex> lock(m_mutex);
+        std::lock_guard<std::mutex> lock(m_writeMutex);
         st.file.clear();
         st.seconds = -1.0f;
         st.mono = monotonicMs();
         st.wall = wallClockMs();
         st.half = -1;
         st.frames = -1;
+        publishLocked();
     }
 
     void recordSync(SyncState &st, const std::string &filename, float seconds,
@@ -259,7 +277,11 @@ private:
     {
         (void)fileType;
         int curHalf = static_cast<int>(seconds * 2.0f);
-        std::lock_guard<std::mutex> lock(m_mutex);
+        // This runs on FPP's output thread for every frame. Never wait for
+        // another thread: if the short state update is busy, skip this frame
+        // and let the next sync packet update the position.
+        std::unique_lock<std::mutex> lock(m_writeMutex, std::try_to_lock);
+        if (!lock.owns_lock()) return;
         bool seek = (st.seconds >= 0 && (seconds < st.seconds || seconds - st.seconds > 0.6f));
         if (st.half != curHalf || st.file != filename || seek) {
             if (seek || st.file != filename) st.epoch++;
@@ -270,67 +292,62 @@ private:
             st.wall = wallClockMs();
             st.frames = frames;
             st.seen = true;
+            publishLocked();
         }
     }
 
-    // Called with m_mutex held. Returns the state to report, or nullptr.
-    // Fresh media wins; otherwise fresh sequence; otherwise the most recent
-    // stale state (so callers can still see confidence "unresolved").
-    const SyncState* chosenLocked(int64_t nowMono) const
+    // Returns the state to report, or nullptr. Fresh media wins; otherwise
+    // fresh sequence; otherwise the most recent stale state (so callers can
+    // still see confidence "unresolved").
+    static const SyncState* chosen(const Snapshot &snap, int64_t nowMono)
     {
-        bool mFresh = m_media.seen && !m_media.file.empty() && m_media.seconds >= 0 &&
-                      (nowMono - m_media.mono) < LL_FRESH_MS;
-        bool sFresh = m_seq.seen && !m_seq.file.empty() && m_seq.seconds >= 0 &&
-                      (nowMono - m_seq.mono) < LL_FRESH_MS;
-        if (mFresh) return &m_media;
-        if (sFresh) return &m_seq;
-        if (m_media.seen && m_media.seconds >= 0 && m_media.mono >= m_seq.mono) return &m_media;
-        if (m_seq.seen && m_seq.seconds >= 0) return &m_seq;
+        const SyncState &m = snap.media;
+        const SyncState &s = snap.seq;
+        bool mFresh = m.seen && !m.file.empty() && m.seconds >= 0 &&
+                      (nowMono - m.mono) < LL_FRESH_MS;
+        bool sFresh = s.seen && !s.file.empty() && s.seconds >= 0 &&
+                      (nowMono - s.mono) < LL_FRESH_MS;
+        if (mFresh) return &snap.media;
+        if (sFresh) return &snap.seq;
+        if (m.seen && m.seconds >= 0 && m.mono >= s.mono) return &snap.media;
+        if (s.seen && s.seconds >= 0) return &snap.seq;
         return nullptr;
     }
 
-    struct Snapshot {
-        int64_t nowMono = 0;
-        int64_t nowWall = 0;
-        bool hasMedia = false;
-        bool isMedia = false;
-        SyncState state;
-        std::string playlist;
-        std::string playlistAction;
-        int playlistSize = 0;
-        int playlistItem = 0;
-        int64_t playlistMono = 0;
-    };
-
-    // Copy the small state while holding the mutex, then serialize outside it.
-    // Handlers must never hold m_mutex while allocating/building JSON.
-    Snapshot snapshot()
+    // Called only by FPP producer callbacks while holding m_writeMutex (or in
+    // the constructor before registration). No web request ever takes this
+    // lock, so publishing cannot be delayed by an HTTP handler.
+    void publishLocked()
     {
-        Snapshot snap;
-        std::lock_guard<std::mutex> lock(m_mutex);
-        snap.nowMono = monotonicMs();
-        snap.nowWall = wallClockMs();
-        const SyncState *st = chosenLocked(snap.nowMono);
-        snap.hasMedia = st && !st->file.empty() && st->seconds >= 0;
-        if (snap.hasMedia) {
-            snap.state = *st;
-            snap.isMedia = (st == &m_media);
-        }
-        snap.playlist = m_lastPlaylist;
-        snap.playlistAction = m_lastPlaylistAction;
-        snap.playlistSize = m_lastPlaylistSize;
-        snap.playlistItem = m_lastPlaylistItem;
-        snap.playlistMono = m_lastPlaylistMono;
-        return snap;
+        auto next = std::make_shared<Snapshot>();
+        next->media = m_media;
+        next->seq = m_seq;
+        next->playlist = m_lastPlaylist;
+        next->playlistAction = m_lastPlaylistAction;
+        next->playlistSize = m_lastPlaylistSize;
+        next->playlistItem = m_lastPlaylistItem;
+        next->playlistMono = m_lastPlaylistMono;
+        std::shared_ptr<const Snapshot> published = next;
+        std::atomic_store_explicit(&m_published, published, std::memory_order_release);
+    }
+
+    // Lock-free for readers: never blocks producer callbacks in FPP.
+    std::shared_ptr<const Snapshot> snapshot() const
+    {
+        return std::atomic_load_explicit(&m_published, std::memory_order_acquire);
     }
 
     std::string syncJson()
     {
-        Snapshot snap = snapshot();
-        int64_t nowMono = snap.nowMono;
-        int64_t nowWall = snap.nowWall;
-        const SyncState &st = snap.state;
-        bool hasMedia = snap.hasMedia;
+        std::shared_ptr<const Snapshot> held = snapshot();
+        Snapshot empty;
+        const Snapshot &snap = held ? *held : empty;
+        int64_t nowMono = monotonicMs();
+        int64_t nowWall = wallClockMs();
+        const SyncState *chosenState = chosen(snap, nowMono);
+        bool hasMedia = chosenState && !chosenState->file.empty() && chosenState->seconds >= 0;
+        bool isMedia = hasMedia && chosenState == &snap.media;
+        const SyncState &st = hasMedia ? *chosenState : snap.media;
         Json::Value j;
         j["monotonic_ms"] = (Json::Int64)nowMono;
         j["wall_ms"] = (Json::Int64)nowWall;
@@ -338,7 +355,7 @@ private:
 
         j["has_media"] = hasMedia;
         j["media"] = hasMedia ? st.file : "";
-        j["file_type"] = hasMedia ? (snap.isMedia ? "media" : "sequence") : "";
+        j["file_type"] = hasMedia ? (isMedia ? "media" : "sequence") : "";
         j["seconds"] = hasMedia ? st.seconds : -1.0f;
         j["frames"] = hasMedia ? st.frames : -1;
         j["frame"] = hasMedia ? (int)(st.seconds * 44100.0) : -1;
@@ -398,8 +415,9 @@ private:
             .count();
     }
 
-    mutable std::mutex m_mutex;
+    std::mutex m_writeMutex;
     std::atomic<bool> m_shutdown{false};
+    std::shared_ptr<const Snapshot> m_published;
     SyncState m_media;
     SyncState m_seq;
     int64_t m_epochWall = 0;

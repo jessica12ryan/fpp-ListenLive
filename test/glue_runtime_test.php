@@ -168,15 +168,20 @@ namespace {
         'parec' => true, 'pulse' => true, 'pulse_sources' => ['good.monitor'],
         'active_monitors' => ['good.monitor'], 'pipewire' => true,
         'pipewire_sources' => ['fpp_group_default.monitor'],
-        'alsa' => true, 'alsa_devices' => ['default', 'hw:1,0'],
+        'alsa' => true, 'alsa_devices' => ['default', 'hw:1,0', 'hw:CARD=Loopback,DEV=0'],
         'has_fpp_group' => true, 'liveAvailable' => true, 'exactAvailable' => true,
         'pipewire_required' => false, 'runtime_env' => '',
     ]));
     $_POST = ['pulse_source' => 'bad source!', 'alsa_device' => 'default'];
     $GLOBALS['ll_json'] = [];
     $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
+    rt_check(is_array($r) && empty($r['success']) && stripos((string)($r['error'] ?? ''), 'device') !== false,
+             'unknown/invalid Pulse source is rejected');
+    $_POST = ['pulse_source' => 'good.monitor', 'alsa_device' => "de\x00fault"];
+    $GLOBALS['ll_json'] = [];
+    $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
     rt_check(is_array($r) && empty($r['success']) && stripos((string)($r['error'] ?? ''), 'Invalid') !== false,
-             'invalid capture device characters are rejected');
+             'control characters in capture device names are rejected');
     $_POST = ['pulse_source' => 'missing.monitor', 'alsa_device' => 'default'];
     $GLOBALS['ll_json'] = [];
     $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
@@ -195,6 +200,10 @@ namespace {
     $GLOBALS['ll_json'] = [];
     $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
     rt_check(is_array($r) && !empty($r['success']), 'detected ALSA device is accepted');
+    $_POST = ['pulse_source' => 'auto', 'alsa_device' => 'hw:CARD=Loopback,DEV=0'];
+    $GLOBALS['ll_json'] = [];
+    $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
+    rt_check(is_array($r) && !empty($r['success']), 'detected ALSA device containing = is accepted');
     $_POST = ['pulse_source' => 'auto', 'alsa_device' => 'default'];
     $GLOBALS['ll_json'] = [];
     $r = \LLRuntimeTest\fppListenLiveSaveEndpoint();
@@ -302,6 +311,10 @@ namespace {
              'paused AfterHours data items are not treated as playing');
     rt_check(\LLRuntimeTest\fppListenLiveAfterHoursIsPlaying(['data' => [['status' => 'playing', 'url' => 'x']]]),
              'playing AfterHours data items are recognized');
+    rt_check(\LLRuntimeTest\fppListenLiveAfterHoursIsPlaying(['status' => true, 'data' => ['musicIsRunning' => true, 'url' => 'x']]),
+             'AfterHours data.musicIsRunning is recognized');
+    rt_check(!\LLRuntimeTest\fppListenLiveAfterHoursIsPlaying(['status' => true, 'data' => ['musicIsRunning' => false, 'url' => 'x']]),
+             'paused AfterHours data.musicIsRunning is not treated as playing');
 
     rt_case('clock gate release');
     $gateT = ['elapsed' => 12.0, 'current_song' => 'song.mp3', 'current_sequence' => 'show.fseq'];
